@@ -94,7 +94,7 @@ function normalizeSettings(input = {}) {
 function buildSieve(settings) {
   const s = normalizeSettings(settings);
   const meta = Buffer.from(JSON.stringify(s)).toString('base64');
-  const lines = [`# amigo-mail-ui settings:${meta}`, 'require ["fileinto", "imap4flags"];', ''];
+  const lines = [`# amigo-mail-ui settings:${meta}`, 'require ["fileinto", "imap4flags", "copy"];', ''];
   for (const f of s.filters) {
     const header = f.field === 'from' ? 'From' : f.field === 'to' ? 'To' : 'Subject';
     lines.push(`if header :contains "${header}" "${escSieve(f.contains)}" {`);
