@@ -11,7 +11,7 @@ Webmail do Ecossistema Portal Amigo, visual inspirado no Gmail, em `https://webm
 
 ## Funções
 - Login IMAP, pastas do sistema e personalizadas (criar pasta), contadores de não lidos. Barra lateral com as caixas de entrada primeiro, da primeira para a última: Caixa de entrada principal, depois as caixas do Gmail na ordem em que foram conectadas, e só então Enviados/Rascunhos/Arquivo/Spam/Lixeira e pastas personalizadas (`sortFolders`).
-- Lista paginada, busca (assunto/remetente/corpo), leitura com HTML isolado em iframe sandbox e anexos para download.
+- Lista paginada, busca (assunto/remetente/corpo), leitura com HTML isolado em iframe sandbox e anexos para download. Botão **Data ↓/↑** no topo da lista alterna a ordem dos e-mails por data: decrescente (mais recentes primeiro, padrão) e crescente (mais antigos primeiro), valendo para a pasta/busca inteira (ordenação no servidor em `listMessages`/`sortMessagesByDate`, parâmetro `sort=asc|desc` em `/api/messages`), com a escolha guardada no navegador (`amigo-mail-sort`).
 - Ações: arquivar, spam, lixeira, excluir, lido/não lido, estrela, mover (API), seleção em lote. Ao selecionar um ou mais e-mails (ou selecionar todos), a barra muda para o modo seleção estilo Gmail, com contador e ícones de arquivar/spam/lixeira 🗑 em destaque; dentro da Lixeira, o ícone vira excluir definitivamente, com confirmação.
 - Escrever com De/Cc/Cco/anexos, responder, encaminhar, salvar rascunho, cópia em Enviados.
 - Contatos: cadastrar, listar, excluir, escrever para contato.

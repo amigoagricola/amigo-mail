@@ -193,30 +193,51 @@ async function listFolders(sess) {
     return sortFolders(out, externalOrder);
   });
 }
-async function listMessages(sess, folder, q, offset, limit) {
+// Ordenacao da lista por data (pedido do Douglas em 19/12/2026): botao no
+// topo alterna crescente (mais antigos primeiro) e decrescente (mais
+// recentes primeiro, padrao). A ordem vale para a pasta/busca inteira,
+// nao so para a pagina aberta: primeiro le a data de todas as mensagens
+// (so UID + internalDate), ordena, e so entao busca o envelope da pagina.
+function normalizeSortOrder(value) {
+  return String(value || '').toLowerCase() === 'asc' ? 'asc' : 'desc';
+}
+function messageTime(row) {
+  const d = row.internalDate || (row.envelope && row.envelope.date) || row.date;
+  const t = d ? new Date(d).getTime() : 0;
+  return Number.isFinite(t) ? t : 0;
+}
+function sortMessagesByDate(rows, order) {
+  const dir = normalizeSortOrder(order) === 'asc' ? 1 : -1;
+  return [...rows].sort((a, b) =>
+    dir * (messageTime(a) - messageTime(b)) || dir * ((a.uid || 0) - (b.uid || 0)));
+}
+async function listMessages(sess, folder, q, offset, limit, order) {
+  const sort = normalizeSortOrder(order);
   return withImap(sess, async client => {
     const lock = await client.getMailboxLock(folder);
     try {
-      let uids;
-      if (q) {
-        const found = await client.search({ or: [{ subject: q }, { from: q }, { body: q }] }, { uid: true });
-        uids = (found || []).sort((a, b) => b - a);
-      } else {
-        const total = client.mailbox.exists || 0;
-        if (!total) return { total: 0, messages: [] };
-        const start = Math.max(1, total - offset - limit + 1);
-        const end = Math.max(1, total - offset);
-        const rows = [];
-        for await (const msg of client.fetch(`${start}:${end}`, { uid: true, envelope: true, flags: true, internalDate: true, size: true })) rows.push(msg);
-        return { total, messages: rows.reverse().map(serializeMsg) };
-      }
+      const found = q
+        ? await client.search({ or: [{ subject: q }, { from: q }, { body: q }] }, { uid: true })
+        : await client.search({ all: true }, { uid: true });
+      const uids = found || [];
       const total = uids.length;
-      const page = uids.slice(offset, offset + limit);
-      if (!page.length) return { total, messages: [] };
-      const rows = [];
-      for await (const msg of client.fetch(page, { uid: true, envelope: true, flags: true, internalDate: true, size: true }, { uid: true })) rows.push(msg);
-      rows.sort((a, b) => b.uid - a.uid);
-      return { total, messages: rows.map(serializeMsg) };
+      if (!total) return { total: 0, messages: [], sort };
+      const dated = [];
+      for (let i = 0; i < uids.length; i += 1000) {
+        for await (const msg of client.fetch(uids.slice(i, i + 1000),
+          { uid: true, internalDate: true }, { uid: true })) {
+          dated.push({ uid: msg.uid, internalDate: msg.internalDate });
+        }
+      }
+      const page = sortMessagesByDate(dated, sort)
+        .slice(offset, offset + limit).map(r => r.uid);
+      if (!page.length) return { total, messages: [], sort };
+      const byUid = new Map();
+      for await (const msg of client.fetch(page,
+        { uid: true, envelope: true, flags: true, internalDate: true, size: true },
+        { uid: true })) byUid.set(msg.uid, msg);
+      const messages = page.map(uid => byUid.get(uid)).filter(Boolean).map(serializeMsg);
+      return { total, messages, sort };
     } finally { lock.release(); }
   });
 }
@@ -743,7 +764,8 @@ async function handle(req, res) {
       const q = (url.searchParams.get('q') || '').slice(0, 200);
       const offset = Math.max(0, Number(url.searchParams.get('offset') || 0));
       const limit = Math.min(100, Math.max(10, Number(url.searchParams.get('limit') || 50)));
-      return json(res, 200, await listMessages(sess, folder, q, offset, limit));
+      const sort = normalizeSortOrder(url.searchParams.get('sort'));
+      return json(res, 200, await listMessages(sess, folder, q, offset, limit, sort));
     }
     if (p === '/api/message' && req.method === 'GET') {
       return json(res, 200, await readMessage(sess, url.searchParams.get('folder') || 'INBOX', Number(url.searchParams.get('uid'))));
@@ -848,4 +870,4 @@ if (require.main === module) {
 }
 module.exports = { buildSieve, normalizeSettings, parseAccounts, validEmail,
   encryptSecret, decryptSecret, normalizeExternalInput, sanitizeExternalAccount,
-  externalFolderName, syncMailbox, sortFolders };
+  externalFolderName, syncMailbox, sortFolders, normalizeSortOrder, sortMessagesByDate };

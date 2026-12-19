@@ -210,3 +210,31 @@ test('caixa Gmail sem registro de ordem ainda fica junto das entradas', () => {
   ], []).map(f => f.path);
   assert.deepEqual(ordered, ['INBOX', 'Gmail z-gmail-com', 'Sent', 'Trash']);
 });
+
+
+const { normalizeSortOrder, sortMessagesByDate } = require('../server');
+
+test('ordenar e-mails por data crescente e decrescente', () => {
+  const rows = [
+    { uid: 3, internalDate: new Date('2026-12-19T10:00:00Z') },
+    { uid: 1, internalDate: new Date('2026-12-17T10:00:00Z') },
+    { uid: 2, internalDate: new Date('2026-12-18T10:00:00Z') },
+    { uid: 4, internalDate: new Date('2026-12-18T10:00:00Z') },
+  ];
+  assert.deepEqual(sortMessagesByDate(rows, 'asc').map(r => r.uid), [1, 2, 4, 3]);
+  assert.deepEqual(sortMessagesByDate(rows, 'desc').map(r => r.uid), [3, 4, 2, 1]);
+  // padrao e valor invalido caem em decrescente (mais recentes primeiro)
+  assert.equal(normalizeSortOrder(undefined), 'desc');
+  assert.equal(normalizeSortOrder('qualquer'), 'desc');
+  assert.equal(normalizeSortOrder('ASC'), 'asc');
+  assert.deepEqual(sortMessagesByDate(rows).map(r => r.uid), [3, 4, 2, 1]);
+});
+
+test('botao de ordenar por data no topo da lista', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  assert.match(html, /id="sortDateBtn"/);
+  assert.match(html, /onclick="toggleSort\(\)"/);
+  assert.match(html, /Data \$\{asc\?'↑ mais antigos':'↓ mais recentes'\}/);
+  assert.match(html, /&sort=\$\{sortOrder\}/);
+  assert.match(html, /amigo-mail-sort/);
+});
