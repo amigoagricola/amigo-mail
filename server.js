@@ -306,7 +306,10 @@ async function adminAction(sess, body) {
       await dockerExec(['exec', 'amigo-mail', 'setup', 'email', 'update', email, String(body.password)]); return { ok: true };
     case 'delete_account':
       if (!validEmail(email) || email === sess.email) throw Object.assign(new Error('Conta inválida para exclusão'), { status: 400 });
-      await dockerExec(['exec', 'amigo-mail', 'setup', 'email', 'del', '-y', email]); return { ok: true };
+      try { await dockerExec(["exec", "amigo-mail", "setup", "email", "del", "-y", email]); }
+      catch (e) { const list = await dockerExec(["exec", "amigo-mail", "setup", "email", "list"]);
+        if (list.includes(email)) throw e; }
+      return { ok: true };
     case 'add_alias':
       if (!validEmail(email) || !validEmail(target)) throw Object.assign(new Error('Alias e destino válidos obrigatórios'), { status: 400 });
       await dockerExec(['exec', 'amigo-mail', 'setup', 'alias', 'add', email, target]); return { ok: true };
