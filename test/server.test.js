@@ -1,4 +1,6 @@
 const test = require('node:test');
+const fs = require('node:fs');
+const path = require('node:path');
 const assert = require('node:assert/strict');
 process.env.DATA_DIR = '/tmp/amigo-mail-test-data';
 const { buildSieve, normalizeSettings, parseAccounts, validEmail } = require('../server');
@@ -27,4 +29,14 @@ test('parseAccounts lê contas e aliases', () => {
 test('validEmail', () => {
   assert.equal(validEmail('a@portalamigo.com.br'), true);
   assert.equal(validEmail('a@@x'), false);
+});
+
+test('seleção em lote mostra lixeira e excluir definitivo na Lixeira', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  assert.match(html, /onchange="updateSelection\(\)"/);
+  assert.match(html, /id="bulkTrash"/);
+  assert.match(html, /Mover para a lixeira/);
+  assert.match(html, /Excluir definitivamente/);
+  assert.match(html, /bulk\('\$\{inTrash\?'delete':'trash'\}'\)/);
+  assert.match(html, /id="selectAll"/);
 });

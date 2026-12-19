@@ -21,7 +21,7 @@ button,input,textarea,select{font:inherit}button{cursor:pointer;border:0;backgro
 .side h3{font-size:14px;margin:22px 0 6px 24px}.small{font-size:13px;color:#5f6368}
 .main{background:#fff;border-radius:18px;overflow:hidden;display:flex;flex-direction:column;min-width:0}
 .toolbar{min-height:52px;display:flex;align-items:center;gap:4px;padding:6px 14px;border-bottom:1px solid #e1e5ea;flex-wrap:wrap}
-.tool{padding:8px 10px;border-radius:18px}.tool:hover{background:#eef2f7}.list{overflow:auto;flex:1}
+.tool{padding:8px 10px;border-radius:18px}.tool:hover{background:#eef2f7}.toolbar.selection{background:#e8f0fe}.tool.icon{width:40px;height:40px;padding:0;display:inline-grid;place-items:center;border-radius:50%;font-size:19px;line-height:1}.tool.danger{color:#b3261e}.tool.danger:hover{background:#fce8e6}.sel-count{font-weight:600;margin:0 8px;white-space:nowrap}.row.selected{background:#d3e3fd!important}.sel,#selectAll{width:18px;height:18px;accent-color:#0b57d0;cursor:pointer}.list{overflow:auto;flex:1}
 .row{display:grid;grid-template-columns:34px 34px 220px 1fr 90px;gap:8px;align-items:center;padding:10px 16px;border-bottom:1px solid #eef0f3;cursor:pointer}
 .row:hover{box-shadow:inset 0 0 0 1px #dadce0}.row.unread{font-weight:700;background:#fff}.row:not(.unread){background:#f2f6fc;color:#444746}
 .row .subj{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.row .date{text-align:right;font-size:13px}.star{font-size:20px;color:#9aa0a6}.star.on{color:#f9ab00}
@@ -66,13 +66,20 @@ async function boot(){try{me=await api('/api/me');settings=me.settings;showApp()
 async function showApp(){$('#login').classList.add('hidden');$('#app').classList.remove('hidden');$('#avatar').textContent=me.email[0].toUpperCase();$('#avatar').title=me.email+' — sair';if(me.admin)$('#adminBtn').classList.remove('hidden');await loadFolders();await loadMessages()}
 async function loadFolders(){folders=(await api('/api/folders')).folders;$('#folders').innerHTML=folders.map(f=>`<button class="nav ${f.path===folder?'active':''}" data-folder="${esc(f.path)}"><span>${esc(f.name)}</span>${f.unseen?`<span class="badge">${f.unseen}</span>`:''}</button>`).join('');
 document.querySelectorAll('[data-folder]').forEach(b=>b.onclick=()=>{folder=b.dataset.folder;offset=0;current=null;loadFolders();loadMessages()})}
-function toolbar(html){$('#toolbar').innerHTML=html}
-async function loadMessages(){toolbar(`<button class="tool" onclick="loadMessages()">↻ Atualizar</button><button class="tool" onclick="bulk('archive')">Arquivar</button><button class="tool" onclick="bulk('read')">Marcar lido</button><button class="tool" onclick="bulk('spam')">Spam</button><button class="tool" onclick="bulk('trash')">Lixeira</button><span class="small" style="margin-left:auto" id="count"></span>`);
+function toolbar(html,selection=false){const t=$('#toolbar');t.innerHTML=html;t.classList.toggle('selection',selection)}
+function countText(){return total?`${offset+1}–${Math.min(offset+messages.length,total)} de ${total}`:''}
+function renderListToolbar(){toolbar(`<input type="checkbox" id="selectAll" title="Selecionar todos" aria-label="Selecionar todos os e-mails" onchange="toggleSelectAll(this.checked)"><button class="tool icon" title="Atualizar" aria-label="Atualizar" onclick="loadMessages()">↻</button><span class="small" style="margin-left:auto" id="count">${countText()}</span>`)}
+function selectedUids(){return [...document.querySelectorAll('.sel:checked')].map(x=>+x.value)}
+function updateSelection(){const uids=selectedUids();document.querySelectorAll('.row').forEach(r=>r.classList.toggle('selected',uids.includes(+r.dataset.uid)));if(!uids.length){renderListToolbar();return}
+const inTrash=folder==='Trash';toolbar(`<button class="tool icon" title="Limpar seleção" aria-label="Limpar seleção" onclick="clearSelection()">✕</button><span class="sel-count">${uids.length} selecionado${uids.length>1?'s':''}</span><button class="tool icon" title="Arquivar" aria-label="Arquivar e-mails selecionados" onclick="bulk('archive')">🗄</button><button class="tool icon" title="Marcar como spam" aria-label="Marcar selecionados como spam" onclick="bulk('spam')">⚠</button><button class="tool icon danger" id="bulkTrash" title="${inTrash?'Excluir definitivamente':'Mover para a lixeira'}" aria-label="${inTrash?'Excluir definitivamente os e-mails selecionados':'Mover e-mails selecionados para a lixeira'}" onclick="bulk('${inTrash?'delete':'trash'}')">🗑</button><button class="tool" onclick="bulk('read')">Marcar lido</button><span class="small" style="margin-left:auto" id="count">${countText()}</span>`,true)}
+function toggleSelectAll(checked){document.querySelectorAll('.sel').forEach(x=>x.checked=checked);updateSelection()}
+function clearSelection(){toggleSelectAll(false)}
+async function loadMessages(){renderListToolbar();
 $('#content').innerHTML='<div class="empty">Carregando…</div>';
 try{const d=await api(`/api/messages?folder=${encodeURIComponent(folder)}&q=${encodeURIComponent(query)}&offset=${offset}&limit=50`);messages=d.messages;total=d.total;
-$('#count').textContent=total?`${offset+1}–${Math.min(offset+messages.length,total)} de ${total}`:'';
+renderListToolbar();
 $('#content').innerHTML=messages.length?messages.map(m=>`<div class="row ${m.seen?'':'unread'}" data-uid="${m.uid}">
-<input type="checkbox" class="sel" value="${m.uid}" onclick="event.stopPropagation()">
+<input type="checkbox" class="sel" value="${m.uid}" aria-label="Selecionar e-mail" onclick="event.stopPropagation()" onchange="updateSelection()">
 <button class="star ${m.flagged?'on':''}" onclick="event.stopPropagation();star(${m.uid},${m.flagged})">${m.flagged?'★':'☆'}</button>
 <div class="from">${esc(sender(m))}</div><div class="subj">${esc(m.subject)}</div><div class="date">${fmtDate(m.date)}</div></div>`).join('')+
 `<div style="padding:14px;text-align:center"><button class="ghost" ${offset===0?'disabled':''} onclick="page(-50)">Anterior</button> <button class="ghost" ${offset+50>=total?'disabled':''} onclick="page(50)">Próxima</button></div>`
@@ -80,16 +87,17 @@ $('#content').innerHTML=messages.length?messages.map(m=>`<div class="row ${m.see
 document.querySelectorAll('.row').forEach(r=>r.onclick=()=>openMessage(+r.dataset.uid))}catch(e){$('#content').innerHTML=`<div class="empty">${esc(e.message)}</div>`}}
 function page(n){offset=Math.max(0,offset+n);loadMessages()}
 async function star(uid,on){await api('/api/action',{method:'POST',body:JSON.stringify({action:on?'unstar':'star',folder,uids:[uid]})});loadMessages()}
-async function bulk(action){const uids=[...document.querySelectorAll('.sel:checked')].map(x=>+x.value);if(!uids.length)return toast('Selecione ao menos um e-mail');
-await api('/api/action',{method:'POST',body:JSON.stringify({action,folder,uids})});toast('Feito');loadFolders();loadMessages()}
+async function bulk(action){const uids=selectedUids();if(!uids.length)return toast('Selecione ao menos um e-mail');
+if(action==='delete'&&!confirm(`Excluir definitivamente ${uids.length} e-mail${uids.length>1?'s':''}? Esta ação não pode ser desfeita.`))return;
+try{await api('/api/action',{method:'POST',body:JSON.stringify({action,folder,uids})});toast(action==='trash'?`${uids.length} e-mail${uids.length>1?'s movidos':' movido'} para a lixeira`:action==='delete'?`${uids.length} e-mail${uids.length>1?'s excluídos':' excluído'} definitivamente`:'Feito');loadFolders();loadMessages()}catch(e){toast(e.message)}}
 async function openMessage(uid){$('#content').innerHTML='<div class="empty">Abrindo…</div>';current=await api(`/api/message?folder=${encodeURIComponent(folder)}&uid=${uid}`);
-toolbar(`<button class="tool" onclick="loadMessages()">← Voltar</button><button class="tool" onclick="act('archive')">Arquivar</button><button class="tool" onclick="act('spam')">Spam</button><button class="tool" onclick="act('trash')">Lixeira</button><button class="tool" onclick="act('unread')">Não lido</button>`);
+toolbar(`<button class="tool" onclick="loadMessages()">← Voltar</button><button class="tool icon" title="Arquivar" aria-label="Arquivar" onclick="act('archive')">🗄</button><button class="tool icon" title="Marcar como spam" aria-label="Marcar como spam" onclick="act('spam')">⚠</button><button class="tool icon danger" title="${folder==='Trash'?'Excluir definitivamente':'Mover para a lixeira'}" aria-label="${folder==='Trash'?'Excluir definitivamente':'Mover para a lixeira'}" onclick="act('${folder==='Trash'?'delete':'trash'}')">🗑</button><button class="tool" onclick="act('unread')">Não lido</button>`);
 const from=(current.from||[])[0]||{};const atts=(current.attachments||[]).map(a=>a.content?`<a class="attach" download="${esc(a.filename)}" href="data:${esc(a.contentType)};base64,${a.content}">⬇ ${esc(a.filename)}</a>`:`<span class="attach">${esc(a.filename)} (${Math.round(a.size/1024)} KB)</span>`).join('');
 $('#content').innerHTML=`<article class="reader"><h2>${esc(current.subject)}</h2><div class="meta"><div class="avatar">${esc((from.name||from.address||'?')[0].toUpperCase())}</div>
 <div><b>${esc(from.name||from.address||'')}</b><div class="small">${esc(from.address||'')} · ${new Date(current.date).toLocaleString('pt-BR')}<br>Para: ${esc((current.to||[]).map(x=>x.address).join(', '))}</div></div></div>
 ${current.html?`<div class="body"><iframe sandbox srcdoc="${esc(current.html)}"></iframe></div>`:`<div class="body">${esc(current.text)}</div>`}<div>${atts}</div>
 <div style="margin-top:28px;display:flex;gap:10px"><button class="ghost" onclick="reply(false)">↩ Responder</button><button class="ghost" onclick="reply(true)">➦ Encaminhar</button></div></article>`;loadFolders()}
-async function act(action){await api('/api/action',{method:'POST',body:JSON.stringify({action,folder,uids:[current.uid]})});toast('Feito');loadFolders();loadMessages()}
+async function act(action){if(action==='delete'&&!confirm('Excluir definitivamente este e-mail? Esta ação não pode ser desfeita.'))return;try{await api('/api/action',{method:'POST',body:JSON.stringify({action,folder,uids:[current.uid]})});toast(action==='trash'?'Movido para a lixeira':action==='delete'?'Excluído definitivamente':'Feito');loadFolders();loadMessages()}catch(e){toast(e.message)}}
 function reply(forward){const from=(current.from||[])[0]||{};openCompose({to:forward?'':from.address,subject:(forward?'Fwd: ':'Re: ')+current.subject.replace(/^(Re|Fwd):\s*/i,''),
 text:`\n\n--- Mensagem original ---\nDe: ${from.address||''}\nAssunto: ${current.subject}\n\n${current.text||''}`})}
 function modal(html){$('#modal').innerHTML=`<div class="modal" onclick="if(event.target===this)closeModal()"><div class="sheet">${html}</div></div>`}

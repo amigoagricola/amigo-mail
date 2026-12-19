@@ -12,7 +12,7 @@ Webmail do Ecossistema Portal Amigo, visual inspirado no Gmail, em `https://webm
 ## Funções
 - Login IMAP, pastas do sistema e personalizadas (criar pasta), contadores de não lidos.
 - Lista paginada, busca (assunto/remetente/corpo), leitura com HTML isolado em iframe sandbox e anexos para download.
-- Ações: arquivar, spam, lixeira, excluir, lido/não lido, estrela, mover (API), seleção em lote.
+- Ações: arquivar, spam, lixeira, excluir, lido/não lido, estrela, mover (API), seleção em lote. Ao selecionar um ou mais e-mails (ou selecionar todos), a barra muda para o modo seleção estilo Gmail, com contador e ícones de arquivar/spam/lixeira 🗑 em destaque; dentro da Lixeira, o ícone vira excluir definitivamente, com confirmação.
 - Escrever com De/Cc/Cco/anexos, responder, encaminhar, salvar rascunho, cópia em Enviados.
 - Contatos: cadastrar, listar, excluir, escrever para contato.
 - Configurações: nome de exibição, assinatura, encaminhamento automático (manter ou não cópia) e filtros (remetente/assunto/destinatário → mover, encaminhar cópia, marcar lido, excluir), aplicados de verdade via Sieve do Dovecot (`doveadm sieve put/activate`, script `amigo-mail-ui`).
