@@ -21,6 +21,9 @@ const SESSION_KEY = crypto.createHash('sha256')
   .update(process.env.SESSION_SECRET || crypto.randomBytes(32)).digest();
 const EMAIL_RE = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i;
 const loginAttempts = new Map();
+const EXTERNAL_SYNC_MINUTES = Math.max(1, Number(process.env.EXTERNAL_SYNC_MINUTES || 5));
+const ALLOW_CUSTOM_EXTERNAL_IMAP = process.env.ALLOW_CUSTOM_EXTERNAL_IMAP === '1';
+const EXTERNAL_MAX_IMPORT_PER_SYNC = Math.max(10, Number(process.env.EXTERNAL_MAX_IMPORT_PER_SYNC || 200));
 
 function json(res, status, data) {
   const body = JSON.stringify(data);
@@ -65,8 +68,13 @@ function userFile(email) {
   return path.join(DATA_DIR, crypto.createHash('sha256').update(email.toLowerCase()).digest('hex') + '.json');
 }
 function loadUser(email) {
-  try { return JSON.parse(fs.readFileSync(userFile(email), 'utf8')); }
-  catch { return { contacts: [], settings: { name: '', signature: '', forwardTo: '', forwardKeep: true, filters: [] } }; }
+  let data;
+  try { data = JSON.parse(fs.readFileSync(userFile(email), 'utf8')); }
+  catch { data = {}; }
+  if (!Array.isArray(data.contacts)) data.contacts = [];
+  if (!data.settings) data.settings = { name: '', signature: '', forwardTo: '', forwardKeep: true, filters: [] };
+  if (!Array.isArray(data.externalAccounts)) data.externalAccounts = [];
+  return data;
 }
 function saveUser(email, data) {
   const file = userFile(email);
@@ -279,6 +287,345 @@ async function saveDraft(sess, body) {
   return { ok: true, uid: result && result.uid ? result.uid : null };
 }
 
+// ===== Contas externas (Gmail via IMAP com senha de app) =====
+// Senhas (da conta externa e da caixa local, para o worker sincronizar sem
+// o usuário estar logado) ficam criptografadas AES-256-GCM no JSON do
+// usuário (chmod 600), nunca são devolvidas pela API nem registradas em log.
+const EXTERNAL_KEY = crypto.createHash('sha256')
+  .update(Buffer.concat([SESSION_KEY, Buffer.from('amigo-mail-external-accounts')])).digest();
+function encryptSecret(plain) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', EXTERNAL_KEY, iv);
+  const enc = Buffer.concat([cipher.update(String(plain), 'utf8'), cipher.final()]);
+  return Buffer.concat([iv, cipher.getAuthTag(), enc]).toString('base64url');
+}
+function decryptSecret(token) {
+  const buf = Buffer.from(String(token || ''), 'base64url');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', EXTERNAL_KEY, buf.subarray(0, 12));
+  decipher.setAuthTag(buf.subarray(12, 28));
+  return Buffer.concat([decipher.update(buf.subarray(28)), decipher.final()]).toString('utf8');
+}
+function externalFolderName(email) {
+  return 'Gmail ' + cleanEmail(email).replace(/[@.]/g, '-');
+}
+function normalizeExternalInput(body = {}) {
+  const email = cleanEmail(body.email);
+  if (!validEmail(email)) throw Object.assign(new Error('E-mail da conta externa inválido'), { status: 400 });
+  const password = String(body.password || '').replace(/\s+/g, '');
+  if (password.length < 8) throw Object.assign(new Error('Informe a senha de app do Gmail (16 caracteres, sem espaços)'), { status: 400 });
+  const host = String(body.host || 'imap.gmail.com').trim().toLowerCase();
+  const port = Number(body.port || 993);
+  if (!/^[a-z0-9.-]+$/.test(host) || !(port >= 1 && port <= 65535)) {
+    throw Object.assign(new Error('Servidor IMAP inválido'), { status: 400 });
+  }
+  const allowedHost = host === 'imap.gmail.com' || host.endsWith('.gmail.com') || host.endsWith('.googlemail.com');
+  if (!allowedHost && !ALLOW_CUSTOM_EXTERNAL_IMAP) {
+    throw Object.assign(new Error('Por segurança, só é permitido conectar contas do Gmail (imap.gmail.com)'), { status: 400 });
+  }
+  const secure = body.secure !== undefined ? !!body.secure : port === 993;
+  return { email, password, host, port, secure };
+}
+function sanitizeExternalAccount(a) {
+  return {
+    id: a.id, email: a.email, host: a.host, port: a.port, secure: !!a.secure,
+    folder: a.folder, enabled: a.enabled !== false,
+    createdAt: a.createdAt || null, lastSyncAt: a.lastSyncAt || null,
+    lastError: a.lastError || '', lastResult: a.lastResult || null,
+    syncedCount: a.map ? Object.keys(a.map).length : 0,
+  };
+}
+
+// Adaptador IMAP mínimo usado pela sincronização (testável com fakes).
+class ImapAdapter {
+  constructor({ host, port, secure, user, pass, tls }) {
+    this.client = new ImapFlow({
+      host, port, secure, auth: { user, pass }, logger: false,
+      connectionTimeout: 20000, greetingTimeout: 20000, socketTimeout: 120000,
+      tls: tls || undefined,
+    });
+    this.client.on('error', err => console.error('imap adapter error', err.message));
+  }
+  async connect() { await this.client.connect(); }
+  async close() { await this.client.logout().catch(() => this.client.close()); }
+  async ensureFolder(folder) {
+    const boxes = await this.client.list().catch(() => []);
+    if (boxes.some(b => b.path === folder)) return folder;
+    await this.client.mailboxCreate(folder).catch(() => {});
+    return folder;
+  }
+  async listFolder(folder) {
+    let lock;
+    try { lock = await this.client.getMailboxLock(folder); }
+    catch { return null; }
+    try {
+      const uidValidity = this.client.mailbox.uidValidity;
+      const exists = this.client.mailbox.exists || 0;
+      const messages = [];
+      if (exists > 0) {
+        for await (const msg of this.client.fetch('1:*',
+          { uid: true, envelope: true, flags: true, internalDate: true })) {
+          messages.push({
+            uid: msg.uid,
+            messageId: (msg.envelope && msg.envelope.messageId) || null,
+            seen: msg.flags ? msg.flags.has('\\Seen') : false,
+            internalDate: msg.internalDate || (msg.envelope && msg.envelope.date) || null,
+          });
+        }
+      }
+      return { uidValidity, messages };
+    } finally { lock.release(); }
+  }
+  async listMessageIds(folder) {
+    const listed = await this.listFolder(folder).catch(() => null);
+    const ids = new Set();
+    if (listed) for (const m of listed.messages) if (m.messageId) ids.add(m.messageId);
+    return ids;
+  }
+  async fetchSource(folder, uid) {
+    const lock = await this.client.getMailboxLock(folder);
+    try {
+      const msg = await this.client.fetchOne(uid, { uid: true, source: true }, { uid: true });
+      if (!msg || !msg.source) throw new Error('Mensagem externa não encontrada');
+      return msg.source;
+    } finally { lock.release(); }
+  }
+  async append(folder, source, flags, date) {
+    const result = await this.client.append(folder, source, flags || [], date || undefined);
+    return result && result.uid ? result.uid : null;
+  }
+  async move(folder, uids, target) {
+    await this.ensureFolder(target);
+    const lock = await this.client.getMailboxLock(folder);
+    try { await this.client.messageMove(uids, target, { uid: true }); }
+    finally { lock.release(); }
+  }
+  async deleteMessages(folder, uids) {
+    const lock = await this.client.getMailboxLock(folder);
+    try { await this.client.messageDelete(uids, { uid: true }); }
+    finally { lock.release(); }
+  }
+  async setSeen(folder, uid, seen) {
+    const lock = await this.client.getMailboxLock(folder);
+    try {
+      if (seen) await this.client.messageFlagsAdd([uid], ['\\Seen'], { uid: true });
+      else await this.client.messageFlagsRemove([uid], ['\\Seen'], { uid: true });
+    } finally { lock.release(); }
+  }
+  async findMailbox(specialUse, names) {
+    const boxes = await this.client.list().catch(() => []);
+    const bySpecial = boxes.find(b => b.specialUse === specialUse);
+    if (bySpecial) return bySpecial.path;
+    const lower = names.map(n => n.toLowerCase());
+    const byName = boxes.find(b => lower.includes(String(b.path).toLowerCase()));
+    return byName ? byName.path : null;
+  }
+  async trashFolderPath() {
+    return this.findMailbox('\\Trash', ['[Gmail]/Trash', '[Gmail]/Lixeira', 'Trash', 'Lixeira']);
+  }
+  async trash(folder, uids) {
+    const target = await this.trashFolderPath();
+    if (target && target !== folder) return this.move(folder, uids, target);
+    return this.deleteMessages(folder, uids);
+  }
+  async archiveExternal(folder, uids) {
+    const target = await this.findMailbox('\\All',
+      ['[Gmail]/All Mail', '[Gmail]/Todos os e-mails', '[Gmail]/Todos']);
+    if (target && target !== folder) return this.move(folder, uids, target);
+    return this.deleteMessages(folder, uids); // tirar da caixa de entrada = arquivar no Gmail
+  }
+}
+
+// Sincronização bidirecional caixa externa (INBOX) <-> pasta local da conta.
+// - Nova no Gmail entra na pasta local (adota cópia local pelo Message-ID).
+// - Apagada/arquivada no Amigo Mail propaga para o Gmail (lixeira/arquivo).
+// - Apagada/arquivada no Gmail propaga para o Amigo Mail (lixeira/arquivo).
+// - Lido/não lido sincroniza nos dois sentidos.
+async function syncMailbox({ ext, local, account, maxImport = EXTERNAL_MAX_IMPORT_PER_SYNC }) {
+  const folder = account.folder;
+  await local.ensureFolder(folder);
+  const extList = await ext.listFolder('INBOX');
+  if (!extList) throw new Error('Caixa de entrada da conta externa não encontrada');
+  const localList = await local.listFolder(folder) || { uidValidity: null, messages: [] };
+  if (!account.map || typeof account.map !== 'object') account.map = {};
+  // UIDVALIDITY mudou: UIDs antigos não valem; recomeça o mapa adotando
+  // cópias locais pelo Message-ID (nunca apaga nada por causa disso).
+  if ((account.extUidValidity && account.extUidValidity !== extList.uidValidity) ||
+      (account.localUidValidity && localList.uidValidity && account.localUidValidity !== localList.uidValidity)) {
+    account.map = {};
+  }
+  account.extUidValidity = extList.uidValidity;
+  account.localUidValidity = localList.uidValidity;
+  const extByUid = new Map(extList.messages.map(m => [m.uid, m]));
+  const localByUid = new Map(localList.messages.map(m => [m.uid, m]));
+  const localByMessageId = new Map();
+  for (const m of localList.messages) if (m.messageId && !localByMessageId.has(m.messageId)) localByMessageId.set(m.messageId, m);
+  const mappedLocalUids = new Set(Object.values(account.map).map(e => e.localUid));
+  const result = { imported: 0, adopted: 0, pendingImport: 0, deletedInExternal: 0,
+    deletedInLocal: 0, archivedInExternal: 0, archivedInLocal: 0, seenSynced: 0 };
+
+  // Importação (mais recentes primeiro, com teto por rodada).
+  const unmapped = extList.messages.filter(m => !account.map[String(m.uid)])
+    .sort((a, b) => b.uid - a.uid);
+  let budget = maxImport;
+  for (const m of unmapped) {
+    const existing = m.messageId ? localByMessageId.get(m.messageId) : null;
+    if (existing && !mappedLocalUids.has(existing.uid)) {
+      account.map[String(m.uid)] = { localUid: existing.uid, messageId: m.messageId, seen: m.seen };
+      mappedLocalUids.add(existing.uid);
+      result.adopted++;
+      continue;
+    }
+    if (budget <= 0) { result.pendingImport++; continue; }
+    budget--;
+    const source = await ext.fetchSource('INBOX', m.uid);
+    const localUid = await local.append(folder, source, m.seen ? ['\\Seen'] : [], m.internalDate);
+    let resolvedUid = localUid;
+    if (!resolvedUid && m.messageId) {
+      const after = await local.listFolder(folder);
+      const found = after && after.messages.find(x => x.messageId === m.messageId);
+      resolvedUid = found ? found.uid : null;
+    }
+    if (!resolvedUid) throw new Error('Não foi possível confirmar a cópia local da mensagem importada');
+    account.map[String(m.uid)] = { localUid: resolvedUid, messageId: m.messageId, seen: m.seen };
+    mappedLocalUids.add(resolvedUid);
+    localByUid.set(resolvedUid, { uid: resolvedUid, messageId: m.messageId, seen: m.seen });
+    result.imported++;
+  }
+
+  // Classificação preguiçosa de lixeira/arquivo dos dois lados.
+  let extTrashIds = null, localTrashIds = null, localArchiveIds = null;
+  const getExtTrashIds = async () => {
+    if (!extTrashIds) {
+      const p = ext.trashFolderPath ? await ext.trashFolderPath().catch(() => null) : null;
+      extTrashIds = p ? await ext.listMessageIds(p) : new Set();
+    }
+    return extTrashIds;
+  };
+  const getLocalTrashIds = async () => {
+    if (!localTrashIds) localTrashIds = await local.listMessageIds('Trash');
+    return localTrashIds;
+  };
+  const getLocalArchiveIds = async () => {
+    if (!localArchiveIds) localArchiveIds = await local.listMessageIds('Archive');
+    return localArchiveIds;
+  };
+
+  for (const [extUidStr, entry] of Object.entries(account.map)) {
+    const extUid = Number(extUidStr);
+    const extMsg = extByUid.get(extUid);
+    const localMsg = localByUid.get(entry.localUid);
+    if (extMsg && localMsg) {
+      if (extMsg.seen !== localMsg.seen) {
+        if (localMsg.seen === entry.seen) { await local.setSeen(folder, entry.localUid, extMsg.seen); entry.seen = extMsg.seen; }
+        else { await ext.setSeen('INBOX', extUid, localMsg.seen); entry.seen = localMsg.seen; }
+        result.seenSynced++;
+      } else entry.seen = extMsg.seen;
+      continue;
+    }
+    if (!extMsg && localMsg) {
+      // Sumiu do Gmail: foi para a lixeira de lá ou foi arquivada.
+      const inExtTrash = entry.messageId && (await getExtTrashIds()).has(entry.messageId);
+      if (inExtTrash) { await local.move(folder, [entry.localUid], 'Trash'); result.deletedInLocal++; }
+      else { await local.move(folder, [entry.localUid], 'Archive'); result.archivedInLocal++; }
+      delete account.map[extUidStr];
+      continue;
+    }
+    if (extMsg && !localMsg) {
+      // Sumiu da pasta local: lixeira/exclusão definitiva apaga no Gmail;
+      // arquivar aqui arquiva lá.
+      const inLocalTrash = entry.messageId && (await getLocalTrashIds()).has(entry.messageId);
+      const inLocalArchive = !inLocalTrash && entry.messageId && (await getLocalArchiveIds()).has(entry.messageId);
+      if (inLocalArchive) { await ext.archiveExternal('INBOX', [extUid]); result.archivedInExternal++; }
+      else { await ext.trash('INBOX', [extUid]); result.deletedInExternal++; }
+      delete account.map[extUidStr];
+      continue;
+    }
+    delete account.map[extUidStr]; // sumiu dos dois lados
+  }
+  return result;
+}
+
+const externalSyncing = new Set();
+async function syncExternalAccount(userEmail, accountId) {
+  const key = userEmail + ':' + accountId;
+  if (externalSyncing.has(key)) return { ok: true, alreadySyncing: true };
+  externalSyncing.add(key);
+  try {
+    const user = loadUser(userEmail);
+    const account = user.externalAccounts.find(a => a.id === accountId);
+    if (!account) throw Object.assign(new Error('Conta externa não encontrada'), { status: 404 });
+    if (!user.localPasswordEnc) {
+      throw new Error('Entre novamente no Amigo Mail para liberar a sincronização automática');
+    }
+    const extPass = decryptSecret(account.passwordEnc);
+    const localPass = decryptSecret(user.localPasswordEnc);
+    const ext = new ImapAdapter({ host: account.host, port: account.port, secure: account.secure,
+      user: account.email, pass: extPass,
+      tls: account.host === 'imap.gmail.com' ? undefined
+        : { rejectUnauthorized: false, servername: account.host } });
+    const local = new ImapAdapter({ host: IMAP_HOST, port: IMAP_PORT, secure: IMAP_PORT === 993,
+      user: userEmail, pass: localPass,
+      tls: { rejectUnauthorized: false, servername: process.env.IMAP_TLS_SERVERNAME || 'mail.portalamigo.com.br' } });
+    let result = null, error = '';
+    try {
+      await ext.connect();
+      await local.connect();
+      result = await syncMailbox({ ext, local, account });
+    } catch (e) {
+      error = String(e.message || e).split(extPass).join('***').split(localPass).join('***').slice(0, 300);
+    } finally {
+      await ext.close().catch(() => {});
+      await local.close().catch(() => {});
+    }
+    // Recarrega e mescla só esta conta, para não atropelar outra alteração.
+    const fresh = loadUser(userEmail);
+    const freshAccount = fresh.externalAccounts.find(a => a.id === accountId);
+    if (freshAccount) {
+      freshAccount.map = account.map;
+      freshAccount.extUidValidity = account.extUidValidity;
+      freshAccount.localUidValidity = account.localUidValidity;
+      freshAccount.lastSyncAt = new Date().toISOString();
+      freshAccount.lastError = error;
+      if (result) freshAccount.lastResult = result;
+      saveUser(userEmail, fresh);
+    }
+    if (error) throw Object.assign(new Error('Falha ao sincronizar ' + account.email + ': ' + error), { status: 502 });
+    return { ok: true, account: sanitizeExternalAccount(freshAccount || account), result };
+  } finally {
+    externalSyncing.delete(key);
+  }
+}
+async function testExternalConnection(input) {
+  const ext = new ImapAdapter({ host: input.host, port: input.port, secure: input.secure,
+    user: input.email, pass: input.password,
+    tls: input.host === 'imap.gmail.com' ? undefined
+      : { rejectUnauthorized: false, servername: input.host } });
+  try {
+    await ext.connect();
+    const inbox = await ext.listFolder('INBOX');
+    if (!inbox) throw new Error('Caixa de entrada não encontrada');
+    return { messages: inbox.messages.length };
+  } finally { await ext.close().catch(() => {}); }
+}
+function startExternalSyncWorker() {
+  const run = async () => {
+    let files = [];
+    try { files = fs.readdirSync(DATA_DIR).filter(f => f.endsWith('.json')); } catch { return; }
+    for (const file of files) {
+      let data;
+      try { data = JSON.parse(fs.readFileSync(path.join(DATA_DIR, file), 'utf8')); } catch { continue; }
+      if (!data.email || !data.localPasswordEnc || !Array.isArray(data.externalAccounts)) continue;
+      for (const account of data.externalAccounts) {
+        if (account.enabled === false) continue;
+        await syncExternalAccount(data.email, account.id)
+          .catch(e => console.error('external sync', data.email, account.email, e.message));
+      }
+    }
+  };
+  setTimeout(run, 30000).unref();
+  setInterval(run, EXTERNAL_SYNC_MINUTES * 60 * 1000).unref();
+}
+
 function parseAccounts(output) {
   const accounts = []; let current = null;
   for (const line of String(output).split('\n')) {
@@ -345,6 +692,12 @@ async function handle(req, res) {
       try { await withImap({ email, password }, async () => true); }
       catch (e) { console.error("login imap", email, e.message); attempts.push(Date.now()); loginAttempts.set(ip, attempts); return json(res, 401, { error: 'E-mail ou senha inválidos' }); }
       setSessionCookie(req, res, { email, password, exp: Date.now() + 7 * 24 * 3600 * 1000 });
+      const loginUser = loadUser(email);
+      if (loginUser.externalAccounts.length) {
+        loginUser.email = email;
+        loginUser.localPasswordEnc = encryptSecret(password);
+        saveUser(email, loginUser);
+      }
       return json(res, 200, { ok: true, email, admin: ADMIN_EMAILS.includes(email) });
     }
     if (p === '/api/logout' && req.method === 'POST') {
@@ -404,6 +757,64 @@ async function handle(req, res) {
       try { await applySieve(sess.email, settings); } catch (e) { sieveApplied = false; sieveError = e.message; }
       return json(res, 200, { ok: true, settings, sieveApplied, sieveError });
     }
+    if (p === '/api/external' && req.method === 'GET') {
+      return json(res, 200, { accounts: loadUser(sess.email).externalAccounts.map(sanitizeExternalAccount) });
+    }
+    if (p === '/api/external' && req.method === 'POST') {
+      const input = normalizeExternalInput(await readBody(req, 64 * 1024));
+      let tested;
+      try { tested = await testExternalConnection(input); }
+      catch (e) {
+        return json(res, 400, { error: 'Não consegui entrar nessa conta do Gmail. Confira o e-mail, a senha de app e se o IMAP está ativado no Gmail. (' +
+          String(e.message || e).split(input.password).join('***').slice(0, 200) + ')' });
+      }
+      const user = loadUser(sess.email);
+      user.email = sess.email;
+      user.localPasswordEnc = encryptSecret(sess.password);
+      let account = user.externalAccounts.find(a => a.email === input.email);
+      if (account) {
+        account.host = input.host; account.port = input.port; account.secure = input.secure;
+        account.passwordEnc = encryptSecret(input.password); account.enabled = true; account.lastError = '';
+      } else {
+        account = { id: crypto.randomUUID(), email: input.email, host: input.host, port: input.port,
+          secure: input.secure, passwordEnc: encryptSecret(input.password),
+          folder: externalFolderName(input.email), enabled: true, map: {},
+          createdAt: new Date().toISOString(), lastSyncAt: null, lastError: '', lastResult: null };
+        user.externalAccounts.push(account);
+      }
+      saveUser(sess.email, user);
+      syncExternalAccount(sess.email, account.id)
+        .catch(e => console.error('external sync inicial', sess.email, account.email, e.message));
+      return json(res, 200, { ok: true, account: sanitizeExternalAccount(account), inboxMessages: tested.messages, syncing: true });
+    }
+    if (p === '/api/external/sync' && req.method === 'POST') {
+      const body = await readBody(req, 64 * 1024);
+      const user = loadUser(sess.email);
+      const ids = body.id ? [String(body.id)] : user.externalAccounts.filter(a => a.enabled !== false).map(a => a.id);
+      if (!ids.length) return json(res, 400, { error: 'Nenhuma conta externa conectada' });
+      const results = [];
+      for (const id of ids) results.push(await syncExternalAccount(sess.email, id));
+      return json(res, 200, { ok: true, results,
+        accounts: loadUser(sess.email).externalAccounts.map(sanitizeExternalAccount) });
+    }
+    if (p === '/api/external' && req.method === 'PUT') {
+      const body = await readBody(req, 64 * 1024);
+      const user = loadUser(sess.email);
+      const account = user.externalAccounts.find(a => a.id === body.id);
+      if (!account) return json(res, 404, { error: 'Conta externa não encontrada' });
+      if (body.enabled !== undefined) account.enabled = !!body.enabled;
+      saveUser(sess.email, user);
+      return json(res, 200, { ok: true, account: sanitizeExternalAccount(account) });
+    }
+    if (p === '/api/external' && req.method === 'DELETE') {
+      const body = await readBody(req, 64 * 1024);
+      const user = loadUser(sess.email);
+      const before = user.externalAccounts.length;
+      user.externalAccounts = user.externalAccounts.filter(a => a.id !== body.id);
+      if (user.externalAccounts.length === before) return json(res, 404, { error: 'Conta externa não encontrada' });
+      saveUser(sess.email, user);
+      return json(res, 200, { ok: true, note: 'Conta desconectada. As mensagens já sincronizadas continuam na pasta dela.' });
+    }
     if (p === '/api/admin' && req.method === 'POST') return json(res, 200, await adminAction(sess, await readBody(req, 64 * 1024)));
     return json(res, 404, { error: 'Rota não encontrada' });
   } catch (err) {
@@ -414,5 +825,8 @@ async function handle(req, res) {
 if (require.main === module) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   http.createServer(handle).listen(PORT, HOST, () => console.log(`amigo-mail listening on ${HOST}:${PORT}`));
+  startExternalSyncWorker();
 }
-module.exports = { buildSieve, normalizeSettings, parseAccounts, validEmail };
+module.exports = { buildSieve, normalizeSettings, parseAccounts, validEmail,
+  encryptSecret, decryptSecret, normalizeExternalInput, sanitizeExternalAccount,
+  externalFolderName, syncMailbox };

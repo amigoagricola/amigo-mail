@@ -51,6 +51,7 @@ textarea.field{min-height:110px;resize:vertical}.actions{display:flex;gap:10px;j
 <div class="layout"><aside class="side"><button class="compose" id="composeBtn">✎&nbsp; Escrever</button>
 <div id="folders"></div><h3>Pastas</h3><button class="nav" id="newFolder"><span>＋ Nova pasta</span></button>
 <h3>Gerenciar</h3><button class="nav" id="contactsBtn"><span>Contatos</span></button>
+<button class="nav" id="externalBtn"><span>Contas externas (Gmail)</span></button>
 <button class="nav" id="settingsBtn2"><span>Configurações</span></button>
 <button class="nav hidden" id="adminBtn"><span>Contas e aliases</span></button></aside>
 <main class="main"><div class="toolbar" id="toolbar"></div><div class="list" id="content"></div></main></div>
@@ -122,7 +123,7 @@ function filterRow(f={}){return `<div class="filter"><select class="field f-fiel
 <input class="field f-contains" placeholder="Texto" value="${esc(f.contains||'')}"><select class="field f-action">
 <option value="move" ${f.action==='move'?'selected':''}>Mover para pasta</option><option value="forward" ${f.action==='forward'?'selected':''}>Encaminhar cópia</option><option value="markread" ${f.action==='markread'?'selected':''}>Marcar como lido</option><option value="discard" ${f.action==='discard'?'selected':''}>Excluir</option></select>
 <input class="field f-target" placeholder="Pasta ou e-mail" value="${esc(f.target||'')}"><button class="tool" onclick="this.parentElement.remove()">✕</button></div>`}
-async function openSettings(){settings=(await api('/api/settings')).settings;
+async function openSettings(focusExternal){settings=(await api('/api/settings')).settings;
 modal(`<div class="sheethead"><b>Configurações</b><button onclick="closeModal()">✕</button></div><div class="sheetbody">
 <div class="section"><h3>Perfil e assinatura</h3><div class="grid"><label>Nome de exibição<input class="field" id="sName" value="${esc(settings.name)}"></label>
 <label>Conta<input class="field" value="${esc(me.email)}" disabled></label></div>
@@ -130,10 +131,43 @@ modal(`<div class="sheethead"><b>Configurações</b><button onclick="closeModal(
 <div class="section"><h3>Encaminhamento automático</h3><p class="small">Envia cópia de tudo que chega para outro e-mail.</p>
 <div class="grid"><label>Encaminhar para<input class="field" id="sForward" type="email" value="${esc(settings.forwardTo)}" placeholder="outro@email.com"></label>
 <label style="padding-top:34px"><input type="checkbox" id="sKeep" ${settings.forwardKeep?'checked':''}> Manter cópia nesta caixa</label></div></div>
+<div class="section" id="externalSection"><h3>Contas externas (Gmail)</h3>
+<p class="small">Conecte suas contas do Gmail com <b>senha de app</b> (gere em <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">myaccount.google.com/apppasswords</a>, com nome “Amigo Mail”). As mensagens caem numa pasta com o nome da conta, aqui na sua caixa, e sincronizam sozinhas a cada poucos minutos: <b>apagar aqui apaga no Gmail, apagar no Gmail apaga aqui</b>, e lido/não lido acompanha. A senha de app fica guardada criptografada no servidor, só para sincronizar.</p>
+<div id="externalList"><p class="small">Carregando contas…</p></div>
+<div class="grid"><label>E-mail do Gmail<input class="field" id="extEmail" type="email" placeholder="voce@gmail.com" autocomplete="off"></label>
+<label>Senha de app<input class="field" id="extPass" type="password" placeholder="xxxx xxxx xxxx xxxx" autocomplete="new-password"></label></div>
+<button class="primary" id="extAddBtn" onclick="addExternal()">Adicionar conta e sincronizar</button>
+<p class="small">Tirar uma mensagem da pasta da conta (lixeira ou arquivo) apaga/arquiva também no Gmail. Desconectar a conta para a sincronização e mantém as mensagens já baixadas.</p></div>
 <div class="section"><h3>Filtros</h3><div id="filters">${(settings.filters||[]).map(filterRow).join('')}</div>
 <button class="ghost" onclick="document.querySelector('#filters').insertAdjacentHTML('beforeend',filterRow())">＋ Novo filtro</button>
 <p class="small">Pastas disponíveis: ${folders.map(f=>esc(f.path)).join(', ')}</p></div></div>
-<div class="actions"><button class="ghost" onclick="closeModal()">Cancelar</button><button class="primary" onclick="saveSettings()">Salvar configurações</button></div>`)}
+<div class="actions"><button class="ghost" onclick="closeModal()">Cancelar</button><button class="primary" onclick="saveSettings()">Salvar configurações</button></div>`);
+loadExternal();
+if(focusExternal)setTimeout(()=>{const s=document.querySelector('#externalSection');if(s)s.scrollIntoView({behavior:'smooth'})},60)}
+function externalRow(a){const last=a.lastSyncAt?new Date(a.lastSyncAt).toLocaleString('pt-BR'):'ainda não sincronizou';
+const r=a.lastResult;const detail=r?` · última rodada: ${r.imported} novas${r.pendingImport?`, ${r.pendingImport} aguardando`:''}${r.deletedInExternal?`, ${r.deletedInExternal} apagadas no Gmail`:''}${r.deletedInLocal?`, ${r.deletedInLocal} apagadas aqui`:''}`:'';
+return `<div class="account"><span><b>${esc(a.email)}</b><br><span class="small">Pasta: ${esc(a.folder)} · ${a.syncedCount} sincronizadas · ${esc(last)}${detail}</span>
+${a.lastError?`<br><span class="small" style="color:#b3261e">${esc(a.lastError)}</span>`:''}</span>
+<span class="small">${a.enabled?'Ativa':'Pausada'}</span>
+<button class="tool" onclick="syncExternal('${esc(a.id)}')">Sincronizar agora</button>
+<button class="tool" onclick="toggleExternal('${esc(a.id)}',${a.enabled?'false':'true'})">${a.enabled?'Pausar':'Ativar'}</button>
+<button class="tool" onclick="removeExternal('${esc(a.id)}','${esc(a.email)}')">Desconectar</button></div>`}
+async function loadExternal(){const box=document.querySelector('#externalList');if(!box)return;
+try{const d=await api('/api/external');
+box.innerHTML=d.accounts.length?d.accounts.map(externalRow).join(''):'<p class="small">Nenhuma conta externa conectada ainda.</p>'}
+catch(e){box.innerHTML=`<p class="small" style="color:#b3261e">${esc(e.message)}</p>`}}
+async function addExternal(){const btn=document.querySelector('#extAddBtn');btn.disabled=true;btn.textContent='Conectando…';
+try{const d=await api('/api/external',{method:'POST',body:JSON.stringify({email:document.querySelector('#extEmail').value,password:document.querySelector('#extPass').value})});
+document.querySelector('#extPass').value='';toast(`Conta ${d.account.email} conectada — sincronizando ${d.inboxMessages} mensagens da caixa de entrada`);
+await loadExternal();setTimeout(async()=>{await loadExternal();loadFolders()},8000)}
+catch(e){toast(e.message)}finally{btn.disabled=false;btn.textContent='Adicionar conta e sincronizar'}}
+async function syncExternal(id){toast('Sincronizando…');
+try{const d=await api('/api/external/sync',{method:'POST',body:JSON.stringify({id})});
+const r=(d.results[0]||{}).result||{};toast(`Sincronizado: ${r.imported||0} novas, ${r.deletedInExternal||0} apagadas no Gmail, ${r.deletedInLocal||0} apagadas aqui`);
+await loadExternal();loadFolders();loadMessages()}catch(e){toast(e.message);loadExternal()}}
+async function toggleExternal(id,enabled){try{await api('/api/external',{method:'PUT',body:JSON.stringify({id,enabled})});loadExternal()}catch(e){toast(e.message)}}
+async function removeExternal(id,email){if(!confirm('Desconectar '+email+'? A sincronização para e as mensagens já baixadas continuam na pasta dela.'))return;
+try{await api('/api/external',{method:'DELETE',body:JSON.stringify({id})});toast('Conta desconectada');loadExternal()}catch(e){toast(e.message)}}
 async function saveSettings(){const filters=[...document.querySelectorAll('.filter')].map(r=>({field:r.querySelector('.f-field').value,contains:r.querySelector('.f-contains').value,action:r.querySelector('.f-action').value,target:r.querySelector('.f-target').value}));
 try{const d=await api('/api/settings',{method:'PUT',body:JSON.stringify({settings:{name:$('#sName').value,signature:$('#sSignature').value,forwardTo:$('#sForward').value,forwardKeep:$('#sKeep').checked,filters}})});
 settings=d.settings;closeModal();toast(d.sieveApplied?'Configurações salvas e aplicadas':'Salvo, mas filtro não aplicado: '+d.sieveError)}catch(e){toast(e.message)}}
@@ -162,7 +196,8 @@ try{await api('/api/admin',{method:'POST',body:JSON.stringify({action:'delete_ac
 $('#loginForm').onsubmit=async e=>{e.preventDefault();$('#loginError').textContent='';
 try{me=await api('/api/login',{method:'POST',body:JSON.stringify({email:$('#loginEmail').value,password:$('#loginPassword').value})});settings=(await api('/api/settings')).settings;showApp()}catch(err){$('#loginError').textContent=err.message}};
 $('#searchForm').onsubmit=e=>{e.preventDefault();query=$('#search').value.trim();offset=0;loadMessages()};
-$('#composeBtn').onclick=()=>openCompose();$('#settingsBtn').onclick=openSettings;$('#settingsBtn2').onclick=openSettings;
+$('#composeBtn').onclick=()=>openCompose();$('#settingsBtn').onclick=()=>openSettings();$('#settingsBtn2').onclick=()=>openSettings();
+$('#externalBtn').onclick=()=>openSettings(true);
 $('#contactsBtn').onclick=openContacts;$('#adminBtn').onclick=openAdmin;
 $('#avatar').onclick=async()=>{if(confirm('Sair do Amigo Mail?')){await api('/api/logout',{method:'POST'});location.reload()}};
 $('#newFolder').onclick=async()=>{const name=prompt('Nome da nova pasta');if(!name)return;

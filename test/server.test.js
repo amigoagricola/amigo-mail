@@ -40,3 +40,133 @@ test('seleção em lote mostra lixeira e excluir definitivo na Lixeira', () => {
   assert.match(html, /bulk\('\$\{inTrash\?'delete':'trash'\}'\)/);
   assert.match(html, /id="selectAll"/);
 });
+
+const { encryptSecret, decryptSecret, normalizeExternalInput, sanitizeExternalAccount,
+  externalFolderName, syncMailbox } = require('../server');
+
+test('senha de app fica criptografada e nao aparece na conta sanitizada', () => {
+  const enc = encryptSecret('abcd efgh ijkl mnop'.replace(/\s+/g, ''));
+  assert.doesNotMatch(enc, /abcdefghijklmnop/);
+  assert.equal(decryptSecret(enc), 'abcdefghijklmnop');
+  const pub = sanitizeExternalAccount({ id: '1', email: 'a@gmail.com', host: 'imap.gmail.com',
+    port: 993, secure: true, folder: 'Gmail a-gmail-com', enabled: true,
+    passwordEnc: enc, map: { 1: {}, 2: {} } });
+  assert.equal(pub.passwordEnc, undefined);
+  assert.equal(pub.syncedCount, 2);
+  assert.doesNotMatch(JSON.stringify(pub), /abcdefghijklmnop/);
+});
+
+test('normalizeExternalInput exige Gmail e limpa espacos da senha de app', () => {
+  const ok = normalizeExternalInput({ email: ' A@Gmail.com ', password: 'abcd efgh ijkl mnop' });
+  assert.equal(ok.email, 'a@gmail.com');
+  assert.equal(ok.password, 'abcdefghijklmnop');
+  assert.equal(ok.host, 'imap.gmail.com');
+  assert.equal(ok.port, 993);
+  assert.throws(() => normalizeExternalInput({ email: 'a@gmail.com', password: 'abcdefghijklmnop', host: '127.0.0.1' }), /Gmail/);
+  assert.throws(() => normalizeExternalInput({ email: 'a@gmail.com', password: 'curta' }), /senha de app/);
+  assert.equal(externalFolderName('a.b@gmail.com'), 'Gmail a-b-gmail-com');
+});
+
+// Caixa IMAP falsa em memoria, mesma interface do ImapAdapter.
+function fakeBox(folders) {
+  let nextUid = 1000;
+  const state = {};
+  for (const [name, msgs] of Object.entries(folders)) {
+    state[name] = msgs.map(m => ({ internalDate: new Date('2026-12-19T10:00:00Z'), ...m }));
+  }
+  const get = f => state[f] || (state[f] = []);
+  return {
+    state,
+    async ensureFolder(f) { get(f); return f; },
+    async listFolder(f) {
+      if (!state[f]) return null;
+      return { uidValidity: 1, messages: state[f].map(m => ({ ...m })) };
+    },
+    async listMessageIds(f) {
+      return new Set(get(f).map(m => m.messageId).filter(Boolean));
+    },
+    async fetchSource(f, uid) {
+      const m = get(f).find(x => x.uid === uid);
+      if (!m) throw new Error('nao encontrada');
+      return Buffer.from(m.source || ('Subject: x\r\nMessage-ID: ' + m.messageId + '\r\n\r\ncorpo'));
+    },
+    async append(f, source, flags) {
+      const text = source.toString();
+      const mid = (text.match(/Message-ID:\s*(<[^>]+>)/i) || [])[1] || null;
+      const uid = nextUid++;
+      get(f).push({ uid, messageId: mid, seen: (flags || []).includes('\\Seen'), source: text });
+      return uid;
+    },
+    async move(f, uids, target) {
+      for (const uid of uids) {
+        const i = get(f).findIndex(x => x.uid === uid);
+        if (i >= 0) get(target).push({ ...get(f).splice(i, 1)[0], uid: nextUid++ });
+      }
+    },
+    async deleteMessages(f, uids) { state[f] = get(f).filter(x => !uids.includes(x.uid)); },
+    async setSeen(f, uid, seen) { const m = get(f).find(x => x.uid === uid); if (m) m.seen = seen; },
+    async trashFolderPath() { return 'Trash'; },
+    async trash(f, uids) { return this.move(f, uids, 'Trash'); },
+    async archiveExternal(f, uids) { return this.move(f, uids, 'AllMail'); },
+  };
+}
+
+test('sync importa Gmail, apagar aqui apaga la e apagar la apaga aqui', async () => {
+  const ext = fakeBox({ INBOX: [
+    { uid: 1, messageId: '<m1@gmail>', seen: false },
+    { uid: 2, messageId: '<m2@gmail>', seen: true },
+    { uid: 3, messageId: '<m3@gmail>', seen: false },
+  ], Trash: [], AllMail: [] });
+  const local = fakeBox({ Trash: [], Archive: [] });
+  const account = { email: 'a@gmail.com', folder: 'Gmail a-gmail-com', map: {} };
+
+  let r = await syncMailbox({ ext, local, account });
+  assert.equal(r.imported, 3);
+  assert.equal(local.state['Gmail a-gmail-com'].length, 3);
+  assert.equal(local.state['Gmail a-gmail-com'].find(m => m.messageId === '<m2@gmail>').seen, true);
+
+  // Douglas apaga m1 no Amigo Mail (lixeirinha) e le m3 aqui.
+  const m1Local = local.state['Gmail a-gmail-com'].find(m => m.messageId === '<m1@gmail>');
+  await local.move('Gmail a-gmail-com', [m1Local.uid], 'Trash');
+  const m3Local = local.state['Gmail a-gmail-com'].find(m => m.messageId === '<m3@gmail>');
+  await local.setSeen('Gmail a-gmail-com', m3Local.uid, true);
+  // No Gmail, m2 foi apagada (lixeira de la).
+  await ext.move('INBOX', [2], 'Trash');
+
+  r = await syncMailbox({ ext, local, account });
+  assert.equal(r.deletedInExternal, 1);
+  assert.equal(r.deletedInLocal, 1);
+  assert.equal(r.seenSynced, 1);
+  assert.deepEqual(ext.state.INBOX.map(m => m.messageId), ['<m3@gmail>']);
+  assert.deepEqual(ext.state.Trash.map(m => m.messageId).sort(), ['<m1@gmail>', '<m2@gmail>']);
+  assert.deepEqual(local.state['Gmail a-gmail-com'].map(m => m.messageId), ['<m3@gmail>']);
+  assert.equal(ext.state.INBOX[0].seen, true);
+
+  // Rodada seguinte nao duplica nem ressuscita nada.
+  r = await syncMailbox({ ext, local, account });
+  assert.equal(r.imported, 0);
+  assert.equal(local.state['Gmail a-gmail-com'].length, 1);
+});
+
+test('sync arquivar aqui arquiva no Gmail e adota copia local existente', async () => {
+  const ext = fakeBox({ INBOX: [{ uid: 7, messageId: '<m7@gmail>', seen: false }], Trash: [], AllMail: [] });
+  const local = fakeBox({ 'Gmail a-gmail-com': [{ uid: 55, messageId: '<m7@gmail>', seen: false }], Trash: [], Archive: [] });
+  const account = { email: 'a@gmail.com', folder: 'Gmail a-gmail-com', map: {} };
+  let r = await syncMailbox({ ext, local, account });
+  assert.equal(r.adopted, 1);
+  assert.equal(r.imported, 0);
+  await local.move('Gmail a-gmail-com', [55], 'Archive');
+  r = await syncMailbox({ ext, local, account });
+  assert.equal(r.archivedInExternal, 1);
+  assert.equal(ext.state.INBOX.length, 0);
+  assert.deepEqual(ext.state.AllMail.map(m => m.messageId), ['<m7@gmail>']);
+});
+
+test('tela de configuracao tem contas externas Gmail com senha de app', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  assert.match(html, /Contas externas \(Gmail\)/);
+  assert.match(html, /id="extEmail"/);
+  assert.match(html, /id="extPass"/);
+  assert.match(html, /apagar aqui apaga no Gmail, apagar no Gmail apaga aqui/);
+  assert.match(html, /myaccount\.google\.com\/apppasswords/);
+});
