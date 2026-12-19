@@ -125,13 +125,17 @@ async function applySieve(email, settings) {
   await dockerExec(['exec', 'amigo-mail', 'doveadm', 'sieve', 'activate', '-u', email, 'amigo-mail-ui']);
 }
 function imapClient(sess) {
-  return new ImapFlow({ host: IMAP_HOST, port: IMAP_PORT, secure: IMAP_PORT === 993,
+  const client = new ImapFlow({ host: IMAP_HOST, port: IMAP_PORT, secure: IMAP_PORT === 993,
+    doSTARTTLS: IMAP_HOST === "127.0.0.1" ? false : undefined,
     auth: { user: sess.email, pass: sess.password }, logger: false,
     tls: { rejectUnauthorized: false } });
+  client.on("error", err => console.error("imap error", err.message));
+  return client;
 }
 async function withImap(sess, fn) {
   const client = imapClient(sess);
-  await client.connect();
+  try { await client.connect(); }
+  catch (e) { await new Promise(r => setTimeout(r, 700)); await client.connect(); }
   try { return await fn(client); } finally { await client.logout().catch(() => client.close()); }
 }
 function addr(list) {
