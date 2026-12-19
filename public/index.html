@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Amigo Mail</title><meta name="description" content="Webmail do Ecossistema Portal Amigo">
+<link rel="manifest" href="/manifest.json"><link rel="icon" href="/amigo-mail-logo.png">
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:Arial,Roboto,sans-serif;background:#f6f8fc;color:#202124}
+button,input,textarea,select{font:inherit}button{cursor:pointer;border:0;background:none;color:inherit}
+.hidden{display:none!important}.login{min-height:100vh;display:grid;place-items:center;padding:20px}
+.card{background:#fff;border:1px solid #dadce0;border-radius:16px;padding:36px;width:min(430px,100%);box-shadow:0 8px 30px #0001;text-align:center}
+.card img{width:76px;height:76px;object-fit:contain}.card h1{font-size:28px;margin:8px}.card p{color:#5f6368}
+.field{width:100%;padding:13px 14px;border:1px solid #dadce0;border-radius:8px;margin:8px 0;background:#fff}
+.primary{background:#0b57d0;color:#fff;border-radius:24px;padding:11px 24px;font-weight:600}.primary:hover{background:#0842a0}
+.error{color:#b3261e;min-height:20px}.top{height:64px;display:flex;align-items:center;gap:16px;padding:8px 16px}
+.logo{display:flex;align-items:center;gap:10px;font-size:22px;color:#444746;min-width:210px}.logo img{width:42px;height:42px;object-fit:contain}
+.search{flex:1;max-width:760px;display:flex;align-items:center;background:#eaf1fb;border-radius:28px;padding:0 18px;height:48px;gap:10px}
+.search input{border:0;outline:0;background:transparent;width:100%;font-size:16px}.avatar{margin-left:auto;width:40px;height:40px;border-radius:50%;background:#0b57d0;color:#fff;font-weight:700}
+.layout{display:grid;grid-template-columns:248px 1fr;gap:8px;padding:0 12px 12px;height:calc(100vh - 64px)}
+.side{padding:8px 8px 8px 0;overflow:auto}.compose{background:#c2e7ff;border-radius:16px;padding:16px 24px;font-weight:600;font-size:15px;margin:4px 0 18px;box-shadow:0 1px 3px #0003}
+.nav{width:100%;display:flex;justify-content:space-between;align-items:center;padding:8px 14px 8px 24px;border-radius:0 20px 20px 0;text-align:left}
+.nav:hover{background:#e9eef6}.nav.active{background:#d3e3fd;font-weight:700}.badge{font-size:12px;font-weight:700}
+.side h3{font-size:14px;margin:22px 0 6px 24px}.small{font-size:13px;color:#5f6368}
+.main{background:#fff;border-radius:18px;overflow:hidden;display:flex;flex-direction:column;min-width:0}
+.toolbar{min-height:52px;display:flex;align-items:center;gap:4px;padding:6px 14px;border-bottom:1px solid #e1e5ea;flex-wrap:wrap}
+.tool{padding:8px 10px;border-radius:18px}.tool:hover{background:#eef2f7}.list{overflow:auto;flex:1}
+.row{display:grid;grid-template-columns:34px 34px 220px 1fr 90px;gap:8px;align-items:center;padding:10px 16px;border-bottom:1px solid #eef0f3;cursor:pointer}
+.row:hover{box-shadow:inset 0 0 0 1px #dadce0}.row.unread{font-weight:700;background:#fff}.row:not(.unread){background:#f2f6fc;color:#444746}
+.row .subj{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.row .date{text-align:right;font-size:13px}.star{font-size:20px;color:#9aa0a6}.star.on{color:#f9ab00}
+.empty{padding:60px;text-align:center;color:#5f6368}.reader{overflow:auto;padding:24px 34px}.reader h2{font-weight:400;font-size:24px}
+.meta{display:flex;gap:12px;align-items:center;margin:18px 0}.meta .avatar{margin:0}.body{line-height:1.55;white-space:pre-wrap;word-break:break-word}
+.body iframe{width:100%;min-height:420px;border:0}.attach{display:inline-block;margin:8px 8px 0 0;padding:9px 12px;border:1px solid #dadce0;border-radius:8px;color:#0b57d0;text-decoration:none}
+.modal{position:fixed;inset:0;background:#0006;display:grid;place-items:center;z-index:20;padding:16px}
+.sheet{background:#fff;border-radius:16px;width:min(920px,100%);max-height:92vh;overflow:auto;box-shadow:0 12px 40px #0004}
+.sheethead{display:flex;justify-content:space-between;align-items:center;padding:14px 20px;border-bottom:1px solid #e1e5ea;position:sticky;top:0;background:#fff;z-index:2}
+.sheetbody{padding:18px 20px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}label{font-size:13px;color:#444746;display:block}
+textarea.field{min-height:110px;resize:vertical}.actions{display:flex;gap:10px;justify-content:flex-end;padding:14px 20px;border-top:1px solid #e1e5ea;position:sticky;bottom:0;background:#fff}
+.ghost{border:1px solid #dadce0;border-radius:22px;padding:10px 18px}.section{border-top:1px solid #e1e5ea;padding:18px 0}.section:first-child{border:0;padding-top:0}
+.filter,.contact,.account{display:grid;grid-template-columns:repeat(4,1fr) auto;gap:8px;align-items:center;margin:8px 0}
+.contact{grid-template-columns:1fr 1.4fr 1fr auto}.account{grid-template-columns:1.5fr 1fr auto auto}.toast{position:fixed;left:24px;bottom:24px;background:#202124;color:#fff;padding:13px 18px;border-radius:8px;z-index:50;box-shadow:0 4px 16px #0005}
+@media(max-width:800px){.layout{grid-template-columns:76px 1fr}.logo{min-width:auto}.logo span,.nav span:first-child,.side h3{display:none}.compose{padding:14px}.row{grid-template-columns:28px 28px 1fr 70px}.row .from{display:none}.grid,.filter,.contact,.account{grid-template-columns:1fr}.reader{padding:18px}}
+</style></head><body>
+<section id="login" class="login"><form class="card" id="loginForm">
+<img src="/amigo-mail-logo.png" alt="Amigo Mail"><h1>Amigo Mail</h1><p>Entre com sua conta do Portal Amigo</p>
+<input class="field" id="loginEmail" type="email" placeholder="E-mail" autocomplete="username" required>
+<input class="field" id="loginPassword" type="password" placeholder="Senha" autocomplete="current-password" required>
+<div class="error" id="loginError"></div><button class="primary" style="width:100%">Entrar</button>
+</form></section>
+<section id="app" class="hidden">
+<header class="top"><div class="logo"><img src="/amigo-mail-logo.png" alt=""><span>Amigo Mail</span></div>
+<form class="search" id="searchForm"><span>⌕</span><input id="search" placeholder="Pesquisar no e-mail"></form>
+<button class="tool" id="settingsBtn" title="Configurações">⚙</button><button class="avatar" id="avatar" title="Sair">A</button></header>
+<div class="layout"><aside class="side"><button class="compose" id="composeBtn">✎&nbsp; Escrever</button>
+<div id="folders"></div><h3>Pastas</h3><button class="nav" id="newFolder"><span>＋ Nova pasta</span></button>
+<h3>Gerenciar</h3><button class="nav" id="contactsBtn"><span>Contatos</span></button>
+<button class="nav" id="settingsBtn2"><span>Configurações</span></button>
+<button class="nav hidden" id="adminBtn"><span>Contas e aliases</span></button></aside>
+<main class="main"><div class="toolbar" id="toolbar"></div><div class="list" id="content"></div></main></div>
+</section><div id="modal"></div><div id="toast"></div>
+<script>
+const $=s=>document.querySelector(s); let me=null,folders=[],folder='INBOX',messages=[],total=0,offset=0,query='',current=null,settings=null,contacts=[];
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function api(path,opt={}){const r=await fetch(path,{headers:{'Content-Type':'application/json'},...opt});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||'Erro');return d}
+function toast(msg){$('#toast').innerHTML=`<div class="toast">${esc(msg)}</div>`;setTimeout(()=>$('#toast').innerHTML='',3500)}
+function fmtDate(v){const d=new Date(v),now=new Date();return d.toDateString()===now.toDateString()?d.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}):d.toLocaleDateString('pt-BR',{day:'2-digit',month:'short'})}
+function sender(m){const f=(m.from||[])[0]||{};return f.name||f.address||'(sem remetente)'}
+async function boot(){try{me=await api('/api/me');settings=me.settings;showApp()}catch{$('#login').classList.remove('hidden')}}
+async function showApp(){$('#login').classList.add('hidden');$('#app').classList.remove('hidden');$('#avatar').textContent=me.email[0].toUpperCase();$('#avatar').title=me.email+' — sair';if(me.admin)$('#adminBtn').classList.remove('hidden');await loadFolders();await loadMessages()}
+async function loadFolders(){folders=(await api('/api/folders')).folders;$('#folders').innerHTML=folders.map(f=>`<button class="nav ${f.path===folder?'active':''}" data-folder="${esc(f.path)}"><span>${esc(f.name)}</span>${f.unseen?`<span class="badge">${f.unseen}</span>`:''}</button>`).join('');
+document.querySelectorAll('[data-folder]').forEach(b=>b.onclick=()=>{folder=b.dataset.folder;offset=0;current=null;loadFolders();loadMessages()})}
+function toolbar(html){$('#toolbar').innerHTML=html}
+async function loadMessages(){toolbar(`<button class="tool" onclick="loadMessages()">↻ Atualizar</button><button class="tool" onclick="bulk('archive')">Arquivar</button><button class="tool" onclick="bulk('read')">Marcar lido</button><button class="tool" onclick="bulk('spam')">Spam</button><button class="tool" onclick="bulk('trash')">Lixeira</button><span class="small" style="margin-left:auto" id="count"></span>`);
+$('#content').innerHTML='<div class="empty">Carregando…</div>';
+try{const d=await api(`/api/messages?folder=${encodeURIComponent(folder)}&q=${encodeURIComponent(query)}&offset=${offset}&limit=50`);messages=d.messages;total=d.total;
+$('#count').textContent=total?`${offset+1}–${Math.min(offset+messages.length,total)} de ${total}`:'';
+$('#content').innerHTML=messages.length?messages.map(m=>`<div class="row ${m.seen?'':'unread'}" data-uid="${m.uid}">
+<input type="checkbox" class="sel" value="${m.uid}" onclick="event.stopPropagation()">
+<button class="star ${m.flagged?'on':''}" onclick="event.stopPropagation();star(${m.uid},${m.flagged})">${m.flagged?'★':'☆'}</button>
+<div class="from">${esc(sender(m))}</div><div class="subj">${esc(m.subject)}</div><div class="date">${fmtDate(m.date)}</div></div>`).join('')+
+`<div style="padding:14px;text-align:center"><button class="ghost" ${offset===0?'disabled':''} onclick="page(-50)">Anterior</button> <button class="ghost" ${offset+50>=total?'disabled':''} onclick="page(50)">Próxima</button></div>`
+:'<div class="empty">Nenhum e-mail nesta pasta.</div>';
+document.querySelectorAll('.row').forEach(r=>r.onclick=()=>openMessage(+r.dataset.uid))}catch(e){$('#content').innerHTML=`<div class="empty">${esc(e.message)}</div>`}}
+function page(n){offset=Math.max(0,offset+n);loadMessages()}
+async function star(uid,on){await api('/api/action',{method:'POST',body:JSON.stringify({action:on?'unstar':'star',folder,uids:[uid]})});loadMessages()}
+async function bulk(action){const uids=[...document.querySelectorAll('.sel:checked')].map(x=>+x.value);if(!uids.length)return toast('Selecione ao menos um e-mail');
+await api('/api/action',{method:'POST',body:JSON.stringify({action,folder,uids})});toast('Feito');loadFolders();loadMessages()}
+async function openMessage(uid){$('#content').innerHTML='<div class="empty">Abrindo…</div>';current=await api(`/api/message?folder=${encodeURIComponent(folder)}&uid=${uid}`);
+toolbar(`<button class="tool" onclick="loadMessages()">← Voltar</button><button class="tool" onclick="act('archive')">Arquivar</button><button class="tool" onclick="act('spam')">Spam</button><button class="tool" onclick="act('trash')">Lixeira</button><button class="tool" onclick="act('unread')">Não lido</button>`);
+const from=(current.from||[])[0]||{};const atts=(current.attachments||[]).map(a=>a.content?`<a class="attach" download="${esc(a.filename)}" href="data:${esc(a.contentType)};base64,${a.content}">⬇ ${esc(a.filename)}</a>`:`<span class="attach">${esc(a.filename)} (${Math.round(a.size/1024)} KB)</span>`).join('');
+$('#content').innerHTML=`<article class="reader"><h2>${esc(current.subject)}</h2><div class="meta"><div class="avatar">${esc((from.name||from.address||'?')[0].toUpperCase())}</div>
+<div><b>${esc(from.name||from.address||'')}</b><div class="small">${esc(from.address||'')} · ${new Date(current.date).toLocaleString('pt-BR')}<br>Para: ${esc((current.to||[]).map(x=>x.address).join(', '))}</div></div></div>
+${current.html?`<div class="body"><iframe sandbox srcdoc="${esc(current.html)}"></iframe></div>`:`<div class="body">${esc(current.text)}</div>`}<div>${atts}</div>
+<div style="margin-top:28px;display:flex;gap:10px"><button class="ghost" onclick="reply(false)">↩ Responder</button><button class="ghost" onclick="reply(true)">➦ Encaminhar</button></div></article>`;loadFolders()}
+async function act(action){await api('/api/action',{method:'POST',body:JSON.stringify({action,folder,uids:[current.uid]})});toast('Feito');loadFolders();loadMessages()}
+function reply(forward){const from=(current.from||[])[0]||{};openCompose({to:forward?'':from.address,subject:(forward?'Fwd: ':'Re: ')+current.subject.replace(/^(Re|Fwd):\s*/i,''),
+text:`\n\n--- Mensagem original ---\nDe: ${from.address||''}\nAssunto: ${current.subject}\n\n${current.text||''}`})}
+function modal(html){$('#modal').innerHTML=`<div class="modal" onclick="if(event.target===this)closeModal()"><div class="sheet">${html}</div></div>`}
+function closeModal(){$('#modal').innerHTML=''}
+function openCompose(pref={}){modal(`<div class="sheethead"><b>Nova mensagem</b><button onclick="closeModal()">✕</button></div>
+<div class="sheetbody"><div class="grid"><label>De<input class="field" id="cFrom" value="${esc(me.email)}"></label>
+<label>Para<input class="field" id="cTo" value="${esc(pref.to||'')}" placeholder="email@exemplo.com"></label>
+<label>Cc<input class="field" id="cCc"></label><label>Cco<input class="field" id="cBcc"></label></div>
+<label>Assunto<input class="field" id="cSubject" value="${esc(pref.subject||'')}"></label>
+<label>Mensagem<textarea class="field" id="cText" style="min-height:220px">${esc(pref.text||'')}</textarea></label>
+<label>Anexos<input class="field" id="cFiles" type="file" multiple></label></div>
+<div class="actions"><button class="ghost" onclick="saveDraft()">Salvar rascunho</button><button class="primary" onclick="sendCompose()">Enviar</button></div>`)}
+async function composeData(){const files=[...$('#cFiles').files];const attachments=[];
+for(const f of files){if(f.size>10*1024*1024)throw new Error('Anexo acima de 10 MB: '+f.name);
+attachments.push({filename:f.name,contentType:f.type,content:await new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(String(r.result).split(',')[1]);r.onerror=rej;r.readAsDataURL(f)})})}
+return{from:$('#cFrom').value,to:$('#cTo').value,cc:$('#cCc').value,bcc:$('#cBcc').value,subject:$('#cSubject').value,text:$('#cText').value,attachments}}
+async function sendCompose(){try{await api('/api/send',{method:'POST',body:JSON.stringify(await composeData())});closeModal();toast('E-mail enviado');loadFolders()}catch(e){toast(e.message)}}
+async function saveDraft(){try{await api('/api/draft',{method:'POST',body:JSON.stringify(await composeData())});closeModal();toast('Rascunho salvo');loadFolders()}catch(e){toast(e.message)}}
+</script>
+<script>
+function filterRow(f={}){return `<div class="filter"><select class="field f-field"><option value="from" ${f.field==='from'?'selected':''}>Remetente contém</option><option value="subject" ${f.field==='subject'?'selected':''}>Assunto contém</option><option value="to" ${f.field==='to'?'selected':''}>Destinatário contém</option></select>
+<input class="field f-contains" placeholder="Texto" value="${esc(f.contains||'')}"><select class="field f-action">
+<option value="move" ${f.action==='move'?'selected':''}>Mover para pasta</option><option value="forward" ${f.action==='forward'?'selected':''}>Encaminhar cópia</option><option value="markread" ${f.action==='markread'?'selected':''}>Marcar como lido</option><option value="discard" ${f.action==='discard'?'selected':''}>Excluir</option></select>
+<input class="field f-target" placeholder="Pasta ou e-mail" value="${esc(f.target||'')}"><button class="tool" onclick="this.parentElement.remove()">✕</button></div>`}
+async function openSettings(){settings=(await api('/api/settings')).settings;
+modal(`<div class="sheethead"><b>Configurações</b><button onclick="closeModal()">✕</button></div><div class="sheetbody">
+<div class="section"><h3>Perfil e assinatura</h3><div class="grid"><label>Nome de exibição<input class="field" id="sName" value="${esc(settings.name)}"></label>
+<label>Conta<input class="field" value="${esc(me.email)}" disabled></label></div>
+<label>Assinatura<textarea class="field" id="sSignature">${esc(settings.signature)}</textarea></label></div>
+<div class="section"><h3>Encaminhamento automático</h3><p class="small">Envia cópia de tudo que chega para outro e-mail.</p>
+<div class="grid"><label>Encaminhar para<input class="field" id="sForward" type="email" value="${esc(settings.forwardTo)}" placeholder="outro@email.com"></label>
+<label style="padding-top:34px"><input type="checkbox" id="sKeep" ${settings.forwardKeep?'checked':''}> Manter cópia nesta caixa</label></div></div>
+<div class="section"><h3>Filtros</h3><div id="filters">${(settings.filters||[]).map(filterRow).join('')}</div>
+<button class="ghost" onclick="document.querySelector('#filters').insertAdjacentHTML('beforeend',filterRow())">＋ Novo filtro</button>
+<p class="small">Pastas disponíveis: ${folders.map(f=>esc(f.path)).join(', ')}</p></div></div>
+<div class="actions"><button class="ghost" onclick="closeModal()">Cancelar</button><button class="primary" onclick="saveSettings()">Salvar configurações</button></div>`)}
+async function saveSettings(){const filters=[...document.querySelectorAll('.filter')].map(r=>({field:r.querySelector('.f-field').value,contains:r.querySelector('.f-contains').value,action:r.querySelector('.f-action').value,target:r.querySelector('.f-target').value}));
+try{const d=await api('/api/settings',{method:'PUT',body:JSON.stringify({settings:{name:$('#sName').value,signature:$('#sSignature').value,forwardTo:$('#sForward').value,forwardKeep:$('#sKeep').checked,filters}})});
+settings=d.settings;closeModal();toast(d.sieveApplied?'Configurações salvas e aplicadas':'Salvo, mas filtro não aplicado: '+d.sieveError)}catch(e){toast(e.message)}}
+async function openContacts(){contacts=(await api('/api/contacts')).contacts;
+modal(`<div class="sheethead"><b>Contatos</b><button onclick="closeModal()">✕</button></div><div class="sheetbody">
+<div class="contact"><input class="field" id="ctName" placeholder="Nome"><input class="field" id="ctEmail" placeholder="E-mail"><input class="field" id="ctPhone" placeholder="Telefone"><button class="primary" onclick="saveContact()">Cadastrar</button></div>
+<div class="section">${contacts.length?contacts.map(c=>`<div class="contact"><b>${esc(c.name||'—')}</b><span>${esc(c.email)}</span><span>${esc(c.phone||'')}</span><span><button class="tool" onclick="closeModal();openCompose({to:'${esc(c.email)}'})">Escrever</button><button class="tool" onclick="delContact('${esc(c.id)}')">Excluir</button></span></div>`).join(''):'<p class="small">Nenhum contato salvo ainda.</p>'}</div></div>`)}
+async function saveContact(){try{await api('/api/contacts',{method:'POST',body:JSON.stringify({name:$('#ctName').value,email:$('#ctEmail').value,phone:$('#ctPhone').value})});openContacts();toast('Contato salvo')}catch(e){toast(e.message)}}
+async function delContact(id){await api('/api/contacts',{method:'DELETE',body:JSON.stringify({id})});openContacts()}
+async function openAdmin(){modal('<div class="sheethead"><b>Contas e aliases</b><button onclick="closeModal()">✕</button></div><div class="sheetbody">Carregando…</div>');
+try{const d=await api('/api/admin',{method:'POST',body:JSON.stringify({action:'list'})});
+modal(`<div class="sheethead"><b>Contas e aliases</b><button onclick="closeModal()">✕</button></div><div class="sheetbody">
+<div class="section"><h3>Cadastrar conta</h3><div class="grid"><label>E-mail<input class="field" id="aEmail" placeholder="nome@portalamigo.com.br"></label>
+<label>Senha inicial<input class="field" id="aPass" type="password"></label></div><button class="primary" onclick="adminDo('create_account')">Criar conta</button>
+<button class="ghost" onclick="adminDo('update_password')">Trocar senha</button></div>
+<div class="section"><h3>Alias / encaminhamento de endereço</h3><div class="grid"><label>Alias<input class="field" id="alEmail" placeholder="vendas@portalamigo.com.br"></label>
+<label>Entregar em<input class="field" id="alTarget" placeholder="douglasmarques@portalamigo.com.br"></label></div>
+<button class="primary" onclick="adminAlias('add_alias')">Criar alias</button> <button class="ghost" onclick="adminAlias('delete_alias')">Excluir alias</button></div>
+<div class="section"><h3>Contas existentes</h3>${d.accounts.map(a=>`<div class="account"><b>${esc(a.email)}</b><span class="small">${esc(a.usage)}${a.aliases.length?' · recebe: '+esc(a.aliases.join(', ')):''}</span>
+<button class="tool" onclick="document.querySelector('#aEmail').value='${esc(a.email)}'">Selecionar</button>
+<button class="tool" onclick="delAccount('${esc(a.email)}')">Excluir</button></div>`).join('')}</div></div>`)}catch(e){toast(e.message);closeModal()}}
+async function adminDo(action){try{await api('/api/admin',{method:'POST',body:JSON.stringify({action,email:$('#aEmail').value,password:$('#aPass').value})});toast('Feito');openAdmin()}catch(e){toast(e.message)}}
+async function adminAlias(action){try{await api('/api/admin',{method:'POST',body:JSON.stringify({action,email:$('#alEmail').value,target:$('#alTarget').value})});toast('Alias atualizado');openAdmin()}catch(e){toast(e.message)}}
+async function delAccount(email){if(!confirm('Excluir a conta '+email+' e todas as mensagens dela?'))return;
+try{await api('/api/admin',{method:'POST',body:JSON.stringify({action:'delete_account',email})});toast('Conta excluída');openAdmin()}catch(e){toast(e.message)}}
+$('#loginForm').onsubmit=async e=>{e.preventDefault();$('#loginError').textContent='';
+try{me=await api('/api/login',{method:'POST',body:JSON.stringify({email:$('#loginEmail').value,password:$('#loginPassword').value})});settings=(await api('/api/settings')).settings;showApp()}catch(err){$('#loginError').textContent=err.message}};
+$('#searchForm').onsubmit=e=>{e.preventDefault();query=$('#search').value.trim();offset=0;loadMessages()};
+$('#composeBtn').onclick=()=>openCompose();$('#settingsBtn').onclick=openSettings;$('#settingsBtn2').onclick=openSettings;
+$('#contactsBtn').onclick=openContacts;$('#adminBtn').onclick=openAdmin;
+$('#avatar').onclick=async()=>{if(confirm('Sair do Amigo Mail?')){await api('/api/logout',{method:'POST'});location.reload()}};
+$('#newFolder').onclick=async()=>{const name=prompt('Nome da nova pasta');if(!name)return;
+try{await api('/api/folders',{method:'POST',body:JSON.stringify({name})});toast('Pasta criada');loadFolders()}catch(e){toast(e.message)}};
+boot();
+</script></body></html>

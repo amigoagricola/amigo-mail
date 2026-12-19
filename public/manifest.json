@@ -1,0 +1,17 @@
+{
+  "name": "Amigo Mail",
+  "short_name": "Amigo Mail",
+  "description": "Webmail moderno do Ecossistema Portal Amigo",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f6f8fc",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "/amigo-mail-logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
