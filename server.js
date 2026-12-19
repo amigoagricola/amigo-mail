@@ -307,7 +307,7 @@ async function adminAction(sess, body) {
     case 'delete_account':
       if (!validEmail(email) || email === sess.email) throw Object.assign(new Error('Conta inválida para exclusão'), { status: 400 });
       const [local, domain] = email.split("@");
-      await dockerExec(["exec", "amigo-mail", "mkdir", "-p", ]).catch(() => {});
+      await dockerExec(["exec", "amigo-mail", "mkdir", "-p", "/var/mail/" + domain + "/" + local]).catch(() => {});
       try { await dockerExec(["exec", "amigo-mail", "setup", "email", "del", "-y", email]); }
       catch (e) { const list = await dockerExec(["exec", "amigo-mail", "setup", "email", "list"]);
         if (list.includes(email)) throw e; }
