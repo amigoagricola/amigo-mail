@@ -132,10 +132,15 @@ function imapClient(sess) {
   return client;
 }
 async function withImap(sess, fn) {
-  const client = imapClient(sess);
-  try { await client.connect(); }
-  catch (e) { await new Promise(r => setTimeout(r, 700)); await client.connect(); }
-  try { return await fn(client); } finally { await client.logout().catch(() => client.close()); }
+  let lastErr;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const client = imapClient(sess);
+    try { await client.connect(); }
+    catch (e) { lastErr = e; client.close(); await new Promise(r => setTimeout(r, 1000)); continue; }
+    try { return await fn(client); }
+    finally { await client.logout().catch(() => client.close()); }
+  }
+  throw lastErr;
 }
 function addr(list) {
   return (list || []).map(a => ({ name: a.name || '', address: a.address || '' }));
@@ -333,7 +338,7 @@ async function handle(req, res) {
       if (attempts.length >= 20) return json(res, 429, { error: 'Muitas tentativas. Aguarde alguns minutos.' });
       if (!validEmail(email) || !password) return json(res, 400, { error: 'E-mail e senha obrigatórios' });
       try { await withImap({ email, password }, async () => true); }
-      catch { attempts.push(Date.now()); loginAttempts.set(ip, attempts); return json(res, 401, { error: 'E-mail ou senha inválidos' }); }
+      catch (e) { console.error("login imap", email, e.message); attempts.push(Date.now()); loginAttempts.set(ip, attempts); return json(res, 401, { error: 'E-mail ou senha inválidos' }); }
       setSessionCookie(req, res, { email, password, exp: Date.now() + 7 * 24 * 3600 * 1000 });
       return json(res, 200, { ok: true, email, admin: ADMIN_EMAILS.includes(email) });
     }
