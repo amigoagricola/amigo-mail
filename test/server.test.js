@@ -170,3 +170,43 @@ test('tela de configuracao tem contas externas Gmail com senha de app', () => {
   assert.match(html, /apagar aqui apaga no Gmail, apagar no Gmail apaga aqui/);
   assert.match(html, /myaccount\.google\.com\/apppasswords/);
 });
+
+const { sortFolders } = require('../server');
+
+test('caixas de entrada primeiro, da primeira para a ultima, sistema depois', () => {
+  const folders = [
+    { path: 'Trash', name: 'Lixeira' },
+    { path: 'Gmail b-gmail-com', name: 'Gmail b-gmail-com' },
+    { path: 'Sent', name: 'Enviados' },
+    { path: 'INBOX', name: 'Caixa de entrada' },
+    { path: 'Gmail a-gmail-com', name: 'Gmail a-gmail-com' },
+    { path: 'Drafts', name: 'Rascunhos' },
+    { path: 'Junk', name: 'Spam' },
+    { path: 'Archive', name: 'Arquivo' },
+    { path: 'Clientes', name: 'Clientes' },
+  ];
+  // Ordem de conexao: a primeiro, b depois (nao alfabetica invertida).
+  const ordered = sortFolders(folders, ['Gmail a-gmail-com', 'Gmail b-gmail-com'])
+    .map(f => f.path);
+  assert.deepEqual(ordered, [
+    'INBOX',
+    'Gmail a-gmail-com',
+    'Gmail b-gmail-com',
+    'Sent',
+    'Drafts',
+    'Archive',
+    'Junk',
+    'Trash',
+    'Clientes',
+  ]);
+});
+
+test('caixa Gmail sem registro de ordem ainda fica junto das entradas', () => {
+  const ordered = sortFolders([
+    { path: 'Trash', name: 'Lixeira' },
+    { path: 'Gmail z-gmail-com', name: 'Gmail z-gmail-com' },
+    { path: 'INBOX', name: 'Caixa de entrada' },
+    { path: 'Sent', name: 'Enviados' },
+  ], []).map(f => f.path);
+  assert.deepEqual(ordered, ['INBOX', 'Gmail z-gmail-com', 'Sent', 'Trash']);
+});

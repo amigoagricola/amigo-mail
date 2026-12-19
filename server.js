@@ -158,6 +158,27 @@ function folderLabel(p) {
   return map[p] || p.replace(/^INBOX[./]/, '');
 }
 
+// Ordem da barra lateral: caixas de entrada primeiro, da primeira para a
+// ultima (INBOX principal, depois as caixas do Gmail na ordem em que foram
+// conectadas), e so depois Enviados/Rascunhos/Arquivo/Spam/Lixeira e as
+// pastas personalizadas. Antes as caixas do Gmail caiam no fim da lista,
+// depois da Lixeira ("de tras para frente", nas palavras do Douglas).
+function sortFolders(folders, externalFolderOrder = []) {
+  const systemOrder = ['Sent', 'Sent Items', 'Drafts', 'Archive', 'Junk', 'Spam', 'Trash'];
+  const rank = f => {
+    if (f.path === 'INBOX') return [0, 0];
+    const ext = externalFolderOrder.indexOf(f.path);
+    if (ext >= 0) return [1, ext];
+    if (/^Gmail /i.test(f.path)) return [1, 1000];
+    const sys = systemOrder.indexOf(f.path);
+    if (sys >= 0) return [2, sys];
+    return [3, 0];
+  };
+  return [...folders].sort((a, b) => {
+    const ra = rank(a), rb = rank(b);
+    return ra[0] - rb[0] || ra[1] - rb[1] || a.name.localeCompare(b.name, 'pt-BR');
+  });
+}
 async function listFolders(sess) {
   return withImap(sess, async client => {
     const boxes = await client.list();
@@ -167,12 +188,9 @@ async function listFolders(sess) {
       try { const st = await client.status(b.path, { messages: true, unseen: true }); messages = st.messages || 0; unseen = st.unseen || 0; } catch {}
       out.push({ path: b.path, name: folderLabel(b.path), specialUse: b.specialUse || '', messages, unseen });
     }
-    const order = ['INBOX', 'Sent', 'Drafts', 'Archive', 'Junk', 'Spam', 'Trash'];
-    return out.sort((a, b) => {
-      const ia = order.findIndex(x => a.path.toLowerCase().includes(x.toLowerCase()));
-      const ib = order.findIndex(x => b.path.toLowerCase().includes(x.toLowerCase()));
-      return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.name.localeCompare(b.name);
-    });
+    const externalOrder = loadUser(sess.email).externalAccounts
+      .map(a => a.folder).filter(Boolean);
+    return sortFolders(out, externalOrder);
   });
 }
 async function listMessages(sess, folder, q, offset, limit) {
@@ -830,4 +848,4 @@ if (require.main === module) {
 }
 module.exports = { buildSieve, normalizeSettings, parseAccounts, validEmail,
   encryptSecret, decryptSecret, normalizeExternalInput, sanitizeExternalAccount,
-  externalFolderName, syncMailbox };
+  externalFolderName, syncMailbox, sortFolders };
