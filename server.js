@@ -358,7 +358,8 @@ class ImapAdapter {
     try { lock = await this.client.getMailboxLock(folder); }
     catch { return null; }
     try {
-      const uidValidity = this.client.mailbox.uidValidity;
+      const uidValidity = this.client.mailbox.uidValidity != null
+        ? String(this.client.mailbox.uidValidity) : null;
       const exists = this.client.mailbox.exists || 0;
       const messages = [];
       if (exists > 0) {
