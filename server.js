@@ -126,9 +126,8 @@ async function applySieve(email, settings) {
 }
 function imapClient(sess) {
   const client = new ImapFlow({ host: IMAP_HOST, port: IMAP_PORT, secure: IMAP_PORT === 993,
-    doSTARTTLS: IMAP_HOST === "127.0.0.1" ? false : undefined,
     auth: { user: sess.email, pass: sess.password }, logger: false,
-    tls: { rejectUnauthorized: false } });
+    tls: { rejectUnauthorized: false, servername: process.env.IMAP_TLS_SERVERNAME || "mail.portalamigo.com.br" } });
   client.on("error", err => console.error("imap error", err.message));
   return client;
 }
@@ -261,7 +260,7 @@ async function sendMail(sess, body) {
   const user = loadUser(sess.email);
   const { mail, raw } = await buildRaw(sess, body, user.settings);
   const transport = nodemailer.createTransport({ host: SMTP_HOST, port: SMTP_PORT, secure: SMTP_PORT === 465,
-    auth: { user: sess.email, pass: sess.password }, tls: { rejectUnauthorized: false } });
+    auth: { user: sess.email, pass: sess.password }, tls: { rejectUnauthorized: false, servername: process.env.IMAP_TLS_SERVERNAME || "mail.portalamigo.com.br" } });
   await transport.sendMail(mail);
   await withImap(sess, async client => { await client.append('Sent', raw, ['\\Seen']).catch(() => {}); }).catch(() => {});
   if (body.draftUid) await mailAction(sess, { action: 'delete', folder: 'Drafts', uids: [body.draftUid] }).catch(() => {});
