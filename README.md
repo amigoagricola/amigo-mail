@@ -43,3 +43,7 @@ Backup de `/opt/amigo-mail-ui`, rsync do Capitão (sem `.git`/`data`), drop-in s
 - Criação não sobrescreve caixa existente, grava nome de exibição nas configurações do usuário e prova login IMAP + envio/recebimento interno antes da tela de sucesso.
 - Correção 21/12/2026: WebViews podem enviar `Origin: null` no POST legítimo; a rota aceita origem ausente/`null` somente com token CSRF HMAC de uso vinculado ao link temporário, mantendo rejeição de origem cruzada, expiração, uso único e limite de tentativas.
 - Modo `reset` (21/12/2026): `password-setup.json` com `"mode":"reset"` redefine a senha de caixa existente via `setup email update` (senha por stdin), sem apagar caixa/mensagens, provando login IMAP sem enviar mensagem nova; sem o campo, o modo continua `create` e não sobrescreve caixa existente. O CSRF é vinculado ao modo. Trava anti envio duplicado: um segundo POST enquanto o primeiro processa (criação/prova leva segundos) recebe 409 sem consumir o link — foi o que mostrou "conta já existe" em 21/12/2026 depois de a caixa agropecuariaomel@ já ter sido criada pelo primeiro envio.
+
+## Olhinho mostrar/ocultar senha — 21/12/2026
+
+A pedido de Douglas, o login do Amigo Mail (`public/index.html`) ganhou botão olhinho acessível (aria-label Mostrar/Ocultar senha, `aria-pressed`, `type=button`) que alterna password/text sem enviar o formulário. Testes 21/21. Deploy LocaCloud (backup + rsync + restart amigo-mail-ui).

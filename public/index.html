@@ -10,7 +10,7 @@ button,input,textarea,select{font:inherit}button{cursor:pointer;border:0;backgro
 .card img{width:76px;height:76px;object-fit:contain}.card h1{font-size:28px;margin:8px}.card p{color:#5f6368}
 .field{width:100%;padding:13px 14px;border:1px solid #dadce0;border-radius:8px;margin:8px 0;background:#fff}
 .primary{background:#0b57d0;color:#fff;border-radius:24px;padding:11px 24px;font-weight:600}.primary:hover{background:#0842a0}
-.error{color:#b3261e;min-height:20px}.top{height:64px;display:flex;align-items:center;gap:16px;padding:8px 16px}
+.error{color:#b3261e;min-height:20px}.pw{position:relative;margin:8px 0}.pw .field{padding-right:46px;margin:0}.pwbtn{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:36px;height:36px;display:grid;place-items:center;color:#5f6368;border-radius:50%}.pwbtn:hover{background:#f0f4f9}.top{height:64px;display:flex;align-items:center;gap:16px;padding:8px 16px}
 .logo{display:flex;align-items:center;gap:10px;font-size:22px;color:#444746;min-width:210px}.logo img{width:42px;height:42px;object-fit:contain}
 .search{flex:1;max-width:760px;display:flex;align-items:center;background:#eaf1fb;border-radius:28px;padding:0 18px;height:48px;gap:10px}
 .search input{border:0;outline:0;background:transparent;width:100%;font-size:16px}.avatar{margin-left:auto;width:40px;height:40px;border-radius:50%;background:#0b57d0;color:#fff;font-weight:700}
@@ -41,7 +41,7 @@ textarea.field{min-height:110px;resize:vertical}.actions{display:flex;gap:10px;j
 <section id="login" class="login"><form class="card" id="loginForm">
 <img src="/amigo-mail-logo.png" alt="Amigo Mail"><h1>Amigo Mail</h1><p>Entre com sua conta do Portal Amigo</p>
 <input class="field" id="loginEmail" type="email" placeholder="E-mail" autocomplete="username" required>
-<input class="field" id="loginPassword" type="password" placeholder="Senha" autocomplete="current-password" required>
+<div class="pw"><input class="field" id="loginPassword" type="password" placeholder="Senha" autocomplete="current-password" required><button type="button" class="pwbtn" id="toggleLoginPassword" aria-label="Mostrar senha" aria-pressed="false"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button></div><script>document.getElementById("toggleLoginPassword").addEventListener("click",function(){var i=document.getElementById("loginPassword");var show=i.type==="password";i.type=show?"text":"password";this.setAttribute("aria-label",show?"Ocultar senha":"Mostrar senha");this.setAttribute("aria-pressed",show?"true":"false");this.style.opacity=show?"0.45":"1";i.focus();});</script>
 <div class="error" id="loginError"></div><button class="primary" style="width:100%">Entrar</button>
 </form></section>
 <section id="app" class="hidden">
