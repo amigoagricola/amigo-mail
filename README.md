@@ -41,3 +41,4 @@ Backup de `/opt/amigo-mail-ui`, rsync do Capitão (sem `.git`/`data`), drop-in s
 - Rota `/definir-senha/<token>` desativada por padrão: só funciona se existir `DATA_DIR/password-setup.json` com hash SHA-256 do token, e-mail, nome e expiração curta.
 - Uso único: sucesso, conta já existente ou expiração removem o arquivo do token; senha vai por stdin ao container, nunca para log/GitHub/memória.
 - Criação não sobrescreve caixa existente, grava nome de exibição nas configurações do usuário e prova login IMAP + envio/recebimento interno antes da tela de sucesso.
+- Correção 21/12/2026: WebViews podem enviar `Origin: null` no POST legítimo; a rota aceita origem ausente/`null` somente com token CSRF HMAC de uso vinculado ao link temporário, mantendo rejeição de origem cruzada, expiração, uso único e limite de tentativas.

@@ -317,7 +317,7 @@ test('mensagem acima do limite local e adiada sem baixar e mantida no Gmail', as
   assert.equal(ext.state.INBOX.length, 2);
 });
 
-const { passwordStrong, setupTokenHash } = require('../server');
+const { passwordStrong, setupTokenHash, setupCsrfToken, validSetupCsrf, setupOriginAllowed } = require('../server');
 test('definicao temporaria de senha exige senha forte e guarda so hash do token', () => {
   assert.equal(passwordStrong('curta1A!'), false);
   assert.equal(passwordStrong('somenteletrasminusculas'), false);
@@ -326,4 +326,18 @@ test('definicao temporaria de senha exige senha forte e guarda so hash do token'
   const hash = setupTokenHash('token-de-teste');
   assert.match(hash, /^[a-f0-9]{64}$/);
   assert.doesNotMatch(hash, /token-de-teste/);
+});
+
+
+test('definicao de senha aceita Origin null de WebView somente com CSRF valido', () => {
+  const setup = { tokenHash: setupTokenHash('token-descartavel'), email: 'teste@portalamigo.com.br', expiresAt: Date.now() + 60000 };
+  const csrf = setupCsrfToken(setup);
+  assert.equal(validSetupCsrf(setup, csrf), true);
+  assert.equal(validSetupCsrf(setup, 'csrf-invalido'), false);
+  const req = origin => ({ headers: { host: 'webmail.portalamigo.com.br', origin } });
+  assert.equal(setupOriginAllowed(req('https://webmail.portalamigo.com.br')), true);
+  assert.equal(setupOriginAllowed(req('null')), true);
+  assert.equal(setupOriginAllowed(req('')), true);
+  assert.equal(setupOriginAllowed(req('https://site-malicioso.example')), false);
+  assert.equal(setupOriginAllowed(req('origem-invalida')), false);
 });

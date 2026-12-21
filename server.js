@@ -797,7 +797,7 @@ function passwordStrong(password) {
 function escHtml(v) {
   return String(v || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
-function setupPage({ email = '', name = '', error = '', success = false, gone = false } = {}) {
+function setupPage({ email = '', name = '', error = '', success = false, gone = false, csrf = '' } = {}) {
   const title = success ? 'Conta criada' : gone ? 'Link expirado' : 'Definir senha';
   const body = success
     ? `<h1>Conta criada com sucesso</h1><p>A caixa <strong>${escHtml(email)}</strong> está pronta.</p><p><a class="button" href="/">Abrir o Amigo Mail</a></p>`
@@ -807,6 +807,7 @@ function setupPage({ email = '', name = '', error = '', success = false, gone = 
          <p>Conta: <strong>${escHtml(email)}</strong>${name ? `<br>Nome de exibição: <strong>${escHtml(name)}</strong>` : ''}</p>
          ${error ? `<p class="error" role="alert">${escHtml(error)}</p>` : ''}
          <form method="post" autocomplete="off">
+           <input type="hidden" name="csrf" value="${escHtml(csrf)}">
            <label>Nova senha
              <input type="password" name="password" required minlength="10" maxlength="200" autocomplete="new-password" autofocus>
            </label>
@@ -823,6 +824,29 @@ function setupPage({ email = '', name = '', error = '', success = false, gone = 
 <style>body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#f6f7f9;color:#17202a;margin:0;padding:24px}main{max-width:460px;margin:8vh auto;background:#fff;border:1px solid #dfe3e8;border-radius:16px;padding:28px;box-shadow:0 10px 30px rgba(0,0,0,.08)}h1{font-size:26px;margin:0 0 16px}label{display:block;font-weight:600;margin:18px 0 6px}input{box-sizing:border-box;width:100%;padding:12px;border:1px solid #aeb8c2;border-radius:8px;font-size:16px}button,.button{display:inline-block;margin-top:20px;background:#137333;color:#fff;border:0;border-radius:8px;padding:12px 18px;font-size:16px;font-weight:700;text-decoration:none;cursor:pointer}.error{background:#fce8e6;color:#7a1f1a;padding:12px;border-radius:8px}.hint{color:#5f6b76;font-size:14px;line-height:1.45}</style>
 </head><body><main>${body}</main></body></html>`;
 }
+
+function setupCsrfToken(setup) {
+  return crypto.createHmac('sha256', SESSION_KEY)
+    .update(`password-setup:${setup.tokenHash}:${cleanEmail(setup.email)}:${setup.expiresAt}`)
+    .digest('base64url');
+}
+function validSetupCsrf(setup, value) {
+  const expected = Buffer.from(setupCsrfToken(setup));
+  const actual = Buffer.from(String(value || ''));
+  return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+}
+function setupOriginAllowed(req) {
+  const origin = String(req.headers.origin || '').trim();
+  // Alguns WebViews enviam Origin: null mesmo em formulario legitimo.
+  // A protecao CSRF continua obrigatoria e e validada no POST.
+  if (!origin || origin === 'null') return true;
+  try {
+    const originUrl = new URL(origin);
+    return ['http:', 'https:'].includes(originUrl.protocol)
+      && originUrl.host === String(req.headers.host || '');
+  } catch { return false; }
+}
+
 function sendSetupPage(res, status, options) {
   res.writeHead(status, {
     'Content-Type': 'text/html; charset=utf-8',
@@ -886,30 +910,30 @@ async function handlePasswordSetup(req, res, token) {
   }
   const email = cleanEmail(setup.email);
   const name = String(setup.name || '').slice(0, 100);
-  if (req.method === 'GET') return sendSetupPage(res, 200, { email, name });
-  if (req.method !== 'POST') return sendSetupPage(res, 405, { email, name, error: 'Método não permitido.' });
+  const csrf = setupCsrfToken(setup);
+  const page = (status, options = {}) => sendSetupPage(res, status, { email, name, csrf, ...options });
+  if (req.method === 'GET') return page(200);
+  if (req.method !== 'POST') return page(405, { error: 'Método não permitido.' });
 
   const ip = String(req.headers['cf-connecting-ip'] || req.socket.remoteAddress || 'unknown');
   const attempts = (passwordSetupAttempts.get(ip) || []).filter(t => Date.now() - t < 15 * 60 * 1000);
-  if (attempts.length >= 10) return sendSetupPage(res, 429, { email, name, error: 'Muitas tentativas. Aguarde alguns minutos.' });
-  const origin = String(req.headers.origin || '');
-  if (origin) {
-    try {
-      const originUrl = new URL(origin);
-      if (originUrl.host !== String(req.headers.host || '')) {
-        return sendSetupPage(res, 403, { email, name, error: 'Origem não autorizada.' });
-      }
-    } catch { return sendSetupPage(res, 403, { email, name, error: 'Origem não autorizada.' }); }
+  if (attempts.length >= 10) return page(429, { error: 'Muitas tentativas. Aguarde alguns minutos.' });
+  if (!setupOriginAllowed(req)) {
+    return page(403, { error: 'Origem não autorizada.' });
   }
   if (!String(req.headers['content-type'] || '').startsWith('application/x-www-form-urlencoded')) {
-    return sendSetupPage(res, 400, { email, name, error: 'Formulário inválido.' });
+    return page(400, { error: 'Formulário inválido.' });
   }
   const form = await readFormBody(req);
+  if (!validSetupCsrf(setup, form.get('csrf'))) {
+    attempts.push(Date.now()); passwordSetupAttempts.set(ip, attempts);
+    return page(403, { error: 'Formulário expirado. Abra o link novamente.' });
+  }
   const password = String(form.get('password') || '');
   const confirm = String(form.get('confirm') || '');
   const fail = error => {
     attempts.push(Date.now()); passwordSetupAttempts.set(ip, attempts);
-    return sendSetupPage(res, 400, { email, name, error });
+    return page(400, { error });
   };
   if (!validEmail(email)) { removePasswordSetup(); return sendSetupPage(res, 410, { gone: true }); }
   if (password !== confirm) return fail('As senhas não conferem.');
@@ -918,7 +942,7 @@ async function handlePasswordSetup(req, res, token) {
   const list = await dockerExec(['exec', 'amigo-mail', 'setup', 'email', 'list']);
   if (parseAccounts(list).some(a => cleanEmail(a.email) === email)) {
     removePasswordSetup();
-    return sendSetupPage(res, 409, { email, name, error: 'Esta conta já existe. A senha não foi alterada.' });
+    return page(409, { error: 'Esta conta já existe. A senha não foi alterada.' });
   }
   // Senha vai por stdin ao container; não entra em argv do processo do webmail.
   await dockerExec(['exec', '-i', 'amigo-mail', 'sh', '-c',
@@ -933,7 +957,7 @@ async function handlePasswordSetup(req, res, token) {
     removePasswordSetup();
     passwordSetupAttempts.delete(ip);
   }
-  return sendSetupPage(res, 200, { email, name, success: true });
+  return page(200, { success: true });
 }
 
 function parseAccounts(output) {
@@ -1149,4 +1173,5 @@ if (require.main === module) {
 module.exports = { buildSieve, normalizeSettings, parseAccounts, validEmail,
   encryptSecret, decryptSecret, normalizeExternalInput, sanitizeExternalAccount,
   externalFolderName, syncMailbox, sortFolders, normalizeSortOrder, sortMessagesByDate,
-  formatImapError, isAuthError, importRetryDelayMs, accountRetryDelayMs, passwordStrong, setupTokenHash };
+  formatImapError, isAuthError, importRetryDelayMs, accountRetryDelayMs, passwordStrong, setupTokenHash,
+  setupCsrfToken, validSetupCsrf, setupOriginAllowed };
