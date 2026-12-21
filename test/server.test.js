@@ -316,3 +316,14 @@ test('mensagem acima do limite local e adiada sem baixar e mantida no Gmail', as
   assert.match(account.failedImports['9'].lastError, /acima do limite local/);
   assert.equal(ext.state.INBOX.length, 2);
 });
+
+const { passwordStrong, setupTokenHash } = require('../server');
+test('definicao temporaria de senha exige senha forte e guarda so hash do token', () => {
+  assert.equal(passwordStrong('curta1A!'), false);
+  assert.equal(passwordStrong('somenteletrasminusculas'), false);
+  assert.equal(passwordStrong('SenhaForte2026!'), true);
+  assert.equal(passwordStrong(' SenhaForte2026!'), false);
+  const hash = setupTokenHash('token-de-teste');
+  assert.match(hash, /^[a-f0-9]{64}$/);
+  assert.doesNotMatch(hash, /token-de-teste/);
+});

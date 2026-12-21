@@ -21,6 +21,8 @@ const SESSION_KEY = crypto.createHash('sha256')
   .update(process.env.SESSION_SECRET || crypto.randomBytes(32)).digest();
 const EMAIL_RE = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i;
 const loginAttempts = new Map();
+const PASSWORD_SETUP_FILE = path.join(DATA_DIR, 'password-setup.json');
+const passwordSetupAttempts = new Map();
 const EXTERNAL_SYNC_MINUTES = Math.max(1, Number(process.env.EXTERNAL_SYNC_MINUTES || 5));
 const ALLOW_CUSTOM_EXTERNAL_IMAP = process.env.ALLOW_CUSTOM_EXTERNAL_IMAP === '1';
 const EXTERNAL_MAX_IMPORT_PER_SYNC = Math.max(10, Number(process.env.EXTERNAL_MAX_IMPORT_PER_SYNC || 200));
@@ -773,6 +775,167 @@ function startExternalSyncWorker() {
   setInterval(run, EXTERNAL_SYNC_MINUTES * 60 * 1000).unref();
 }
 
+
+function setupTokenHash(token) {
+  return crypto.createHash('sha256').update(String(token || '')).digest('hex');
+}
+function readPasswordSetup() {
+  try { return JSON.parse(fs.readFileSync(PASSWORD_SETUP_FILE, 'utf8')); }
+  catch { return null; }
+}
+function removePasswordSetup() {
+  try { fs.unlinkSync(PASSWORD_SETUP_FILE); } catch {}
+}
+function passwordStrong(password) {
+  const value = String(password || '');
+  if (value.length < 10 || value.length > 200) return false;
+  if (/^\s|\s$|[\r\n\0]/.test(value)) return false;
+  const classes = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/]
+    .filter(re => re.test(value)).length;
+  return classes >= 3;
+}
+function escHtml(v) {
+  return String(v || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function setupPage({ email = '', name = '', error = '', success = false, gone = false } = {}) {
+  const title = success ? 'Conta criada' : gone ? 'Link expirado' : 'Definir senha';
+  const body = success
+    ? `<h1>Conta criada com sucesso</h1><p>A caixa <strong>${escHtml(email)}</strong> está pronta.</p><p><a class="button" href="/">Abrir o Amigo Mail</a></p>`
+    : gone
+      ? `<h1>Este link não está mais ativo</h1><p>Ele era temporário e de uso único. Peça um novo link se ainda precisar criar a conta.</p>`
+      : `<h1>Definir senha</h1>
+         <p>Conta: <strong>${escHtml(email)}</strong>${name ? `<br>Nome de exibição: <strong>${escHtml(name)}</strong>` : ''}</p>
+         ${error ? `<p class="error" role="alert">${escHtml(error)}</p>` : ''}
+         <form method="post" autocomplete="off">
+           <label>Nova senha
+             <input type="password" name="password" required minlength="10" maxlength="200" autocomplete="new-password" autofocus>
+           </label>
+           <label>Confirmar senha
+             <input type="password" name="confirm" required minlength="10" maxlength="200" autocomplete="new-password">
+           </label>
+           <p class="hint">Use pelo menos 10 caracteres, combinando letras maiúsculas e minúsculas, números ou símbolos. Não comece nem termine com espaço.</p>
+           <button type="submit">Criar conta</button>
+         </form>`;
+  return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow,noarchive">
+<title>${title} — Amigo Mail</title>
+<style>body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#f6f7f9;color:#17202a;margin:0;padding:24px}main{max-width:460px;margin:8vh auto;background:#fff;border:1px solid #dfe3e8;border-radius:16px;padding:28px;box-shadow:0 10px 30px rgba(0,0,0,.08)}h1{font-size:26px;margin:0 0 16px}label{display:block;font-weight:600;margin:18px 0 6px}input{box-sizing:border-box;width:100%;padding:12px;border:1px solid #aeb8c2;border-radius:8px;font-size:16px}button,.button{display:inline-block;margin-top:20px;background:#137333;color:#fff;border:0;border-radius:8px;padding:12px 18px;font-size:16px;font-weight:700;text-decoration:none;cursor:pointer}.error{background:#fce8e6;color:#7a1f1a;padding:12px;border-radius:8px}.hint{color:#5f6b76;font-size:14px;line-height:1.45}</style>
+</head><body><main>${body}</main></body></html>`;
+}
+function sendSetupPage(res, status, options) {
+  res.writeHead(status, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store, private',
+    'Referrer-Policy': 'no-referrer',
+    'X-Robots-Tag': 'noindex, nofollow, noarchive',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+  });
+  res.end(setupPage(options));
+}
+function readFormBody(req, limit = 16 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = []; let size = 0;
+    req.on('data', c => { size += c.length; if (size > limit) { reject(Object.assign(new Error('Payload muito grande'), { status: 413 })); req.destroy(); } else chunks.push(c); });
+    req.on('end', () => resolve(new URLSearchParams(Buffer.concat(chunks).toString('utf8'))));
+    req.on('error', reject);
+  });
+}
+async function proveNewMailbox(email, password, name) {
+  await withImap({ email, password }, async () => true);
+  const transporter = nodemailer.createTransport({
+    host: SMTP_HOST, port: SMTP_PORT, secure: SMTP_PORT === 465,
+    auth: { user: email, pass: password },
+    tls: { rejectUnauthorized: false, servername: process.env.SMTP_TLS_SERVERNAME || 'mail.portalamigo.com.br' },
+  });
+  const subject = 'Conta do Amigo Mail criada';
+  await transporter.sendMail({
+    from: { name: name || email, address: email },
+    to: email,
+    subject,
+    text: 'Sua conta do Amigo Mail foi criada e o envio/recebimento interno foi testado.',
+  });
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const found = await withImap({ email, password }, async client => {
+      const lock = await client.getMailboxLock('INBOX');
+      try {
+        const uids = await client.search({ subject });
+        return Array.isArray(uids) && uids.length > 0;
+      } finally { lock.release(); }
+    });
+    if (found) return true;
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  throw new Error('Mensagem de prova não chegou à caixa de entrada');
+}
+async function handlePasswordSetup(req, res, token) {
+  const setup = readPasswordSetup();
+  if (!setup || !setup.tokenHash || !setup.email || !setup.expiresAt) {
+    return sendSetupPage(res, 410, { gone: true });
+  }
+  if (Date.now() > Number(setup.expiresAt)) {
+    removePasswordSetup();
+    return sendSetupPage(res, 410, { gone: true });
+  }
+  const expected = Buffer.from(String(setup.tokenHash), 'hex');
+  const actual = Buffer.from(setupTokenHash(token), 'hex');
+  if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
+    return sendSetupPage(res, 410, { gone: true });
+  }
+  const email = cleanEmail(setup.email);
+  const name = String(setup.name || '').slice(0, 100);
+  if (req.method === 'GET') return sendSetupPage(res, 200, { email, name });
+  if (req.method !== 'POST') return sendSetupPage(res, 405, { email, name, error: 'Método não permitido.' });
+
+  const ip = String(req.headers['cf-connecting-ip'] || req.socket.remoteAddress || 'unknown');
+  const attempts = (passwordSetupAttempts.get(ip) || []).filter(t => Date.now() - t < 15 * 60 * 1000);
+  if (attempts.length >= 10) return sendSetupPage(res, 429, { email, name, error: 'Muitas tentativas. Aguarde alguns minutos.' });
+  const origin = String(req.headers.origin || '');
+  if (origin) {
+    try {
+      const originUrl = new URL(origin);
+      if (originUrl.host !== String(req.headers.host || '')) {
+        return sendSetupPage(res, 403, { email, name, error: 'Origem não autorizada.' });
+      }
+    } catch { return sendSetupPage(res, 403, { email, name, error: 'Origem não autorizada.' }); }
+  }
+  if (!String(req.headers['content-type'] || '').startsWith('application/x-www-form-urlencoded')) {
+    return sendSetupPage(res, 400, { email, name, error: 'Formulário inválido.' });
+  }
+  const form = await readFormBody(req);
+  const password = String(form.get('password') || '');
+  const confirm = String(form.get('confirm') || '');
+  const fail = error => {
+    attempts.push(Date.now()); passwordSetupAttempts.set(ip, attempts);
+    return sendSetupPage(res, 400, { email, name, error });
+  };
+  if (!validEmail(email)) { removePasswordSetup(); return sendSetupPage(res, 410, { gone: true }); }
+  if (password !== confirm) return fail('As senhas não conferem.');
+  if (!passwordStrong(password)) return fail('A senha precisa ter pelo menos 10 caracteres e combinar três tipos: maiúsculas, minúsculas, números ou símbolos.');
+
+  const list = await dockerExec(['exec', 'amigo-mail', 'setup', 'email', 'list']);
+  if (parseAccounts(list).some(a => cleanEmail(a.email) === email)) {
+    removePasswordSetup();
+    return sendSetupPage(res, 409, { email, name, error: 'Esta conta já existe. A senha não foi alterada.' });
+  }
+  // Senha vai por stdin ao container; não entra em argv do processo do webmail.
+  await dockerExec(['exec', '-i', 'amigo-mail', 'sh', '-c',
+    'IFS= read -r PW; exec setup email add "$1" "$PW"', 'sh', email], password + '\n');
+  const user = loadUser(email);
+  user.email = email;
+  user.settings = normalizeSettings({ ...user.settings, name });
+  saveUser(email, user);
+  try {
+    await proveNewMailbox(email, password, name);
+  } finally {
+    removePasswordSetup();
+    passwordSetupAttempts.delete(ip);
+  }
+  return sendSetupPage(res, 200, { email, name, success: true });
+}
+
 function parseAccounts(output) {
   const accounts = []; let current = null;
   for (const line of String(output).split('\n')) {
@@ -828,6 +991,9 @@ async function handle(req, res) {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
   try {
+    if (p.startsWith('/definir-senha/')) {
+      return await handlePasswordSetup(req, res, decodeURIComponent(p.slice('/definir-senha/'.length)));
+    }
     if (p === '/health') return json(res, 200, { ok: true, service: 'amigo-mail', version: '2.0.0' });
     if (p === '/api/login' && req.method === 'POST') {
       const body = await readBody(req, 64 * 1024);
@@ -971,7 +1137,7 @@ async function handle(req, res) {
     if (p === '/api/admin' && req.method === 'POST') return json(res, 200, await adminAction(sess, await readBody(req, 64 * 1024)));
     return json(res, 404, { error: 'Rota não encontrada' });
   } catch (err) {
-    console.error(req.method, p, err.message);
+    console.error(req.method, p.replace(/^\/definir-senha\/.*/, '/definir-senha/[redacted]'), err.message);
     return json(res, err.status || 500, { error: err.status ? err.message : 'Erro interno do Amigo Mail' });
   }
 }
@@ -983,4 +1149,4 @@ if (require.main === module) {
 module.exports = { buildSieve, normalizeSettings, parseAccounts, validEmail,
   encryptSecret, decryptSecret, normalizeExternalInput, sanitizeExternalAccount,
   externalFolderName, syncMailbox, sortFolders, normalizeSortOrder, sortMessagesByDate,
-  formatImapError, isAuthError, importRetryDelayMs, accountRetryDelayMs };
+  formatImapError, isAuthError, importRetryDelayMs, accountRetryDelayMs, passwordStrong, setupTokenHash };

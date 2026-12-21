@@ -35,3 +35,9 @@ Backup de `/opt/amigo-mail-ui`, rsync do Capitão (sem `.git`/`data`), drop-in s
 - Sintoma: uma conta Gmail repetia `external sync ... Command failed` a cada 5 minutos desde 19/12 17:55 (-03); as outras duas contas sincronizavam normal e a senha de app estava válida (conexão IMAP OK).
 - Causa provada: a próxima mensagem a importar tinha 13.088.071 bytes e o Dovecot local recusava o APPEND (`quota_mail_size = 10M`): "Mail size is larger than the maximum size allowed by server configuration". O código abortava a rodada inteira nessa mensagem, descartava o `responseText` (só guardava "Command failed") e tentava a mesma mensagem a cada 5 minutos, sem importar as seguintes nem reconciliar lido/apagar/arquivar.
 - Correção: limite local para 50 MB (repo `amigo-mail-server`, `user-patches.sh`) + resiliência por mensagem e backoff da conta descritos acima, com testes (18/18).
+
+
+## Definir senha temporário (21/12/2026)
+- Rota `/definir-senha/<token>` desativada por padrão: só funciona se existir `DATA_DIR/password-setup.json` com hash SHA-256 do token, e-mail, nome e expiração curta.
+- Uso único: sucesso, conta já existente ou expiração removem o arquivo do token; senha vai por stdin ao container, nunca para log/GitHub/memória.
+- Criação não sobrescreve caixa existente, grava nome de exibição nas configurações do usuário e prova login IMAP + envio/recebimento interno antes da tela de sucesso.
