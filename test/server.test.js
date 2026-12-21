@@ -341,3 +341,20 @@ test('definicao de senha aceita Origin null de WebView somente com CSRF valido',
   assert.equal(setupOriginAllowed(req('https://site-malicioso.example')), false);
   assert.equal(setupOriginAllowed(req('origem-invalida')), false);
 });
+
+const { setupMode, setupPage } = require("../server");
+test("link temporario em modo reset redefine senha sem falar em criar conta", () => {
+  assert.equal(setupMode({ mode: "reset" }), "reset");
+  assert.equal(setupMode({}), "create");
+  assert.equal(setupMode({ mode: "outro" }), "create");
+  const form = setupPage({ email: "a@portalamigo.com.br", csrf: "x", mode: "reset" });
+  assert.match(form, /<h1>Redefinir senha<\/h1>/);
+  assert.match(form, />Redefinir senha<\/button>/);
+  assert.doesNotMatch(form, /Criar conta/);
+  const ok = setupPage({ email: "a@portalamigo.com.br", success: true, mode: "reset" });
+  assert.match(ok, /Senha redefinida com sucesso/);
+  assert.match(ok, /mensagens foram mantidas/);
+  // CSRF do reset nao vale para o modo create com o mesmo token
+  const base = { tokenHash: setupTokenHash("token-descartavel"), email: "a@portalamigo.com.br", expiresAt: Date.now() + 60000 };
+  assert.notEqual(setupCsrfToken({ ...base, mode: "reset" }), setupCsrfToken(base));
+});

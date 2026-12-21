@@ -23,6 +23,7 @@ const EMAIL_RE = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i;
 const loginAttempts = new Map();
 const PASSWORD_SETUP_FILE = path.join(DATA_DIR, 'password-setup.json');
 const passwordSetupAttempts = new Map();
+let passwordSetupInProgress = false;
 const EXTERNAL_SYNC_MINUTES = Math.max(1, Number(process.env.EXTERNAL_SYNC_MINUTES || 5));
 const ALLOW_CUSTOM_EXTERNAL_IMAP = process.env.ALLOW_CUSTOM_EXTERNAL_IMAP === '1';
 const EXTERNAL_MAX_IMPORT_PER_SYNC = Math.max(10, Number(process.env.EXTERNAL_MAX_IMPORT_PER_SYNC || 200));
@@ -797,13 +798,19 @@ function passwordStrong(password) {
 function escHtml(v) {
   return String(v || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
-function setupPage({ email = '', name = '', error = '', success = false, gone = false, csrf = '' } = {}) {
-  const title = success ? 'Conta criada' : gone ? 'Link expirado' : 'Definir senha';
+function setupMode(setup) {
+  return setup && setup.mode === 'reset' ? 'reset' : 'create';
+}
+function setupPage({ email = '', name = '', error = '', success = false, gone = false, csrf = '', mode = 'create' } = {}) {
+  const reset = mode === 'reset';
+  const title = success ? (reset ? 'Senha redefinida' : 'Conta criada') : gone ? 'Link expirado' : (reset ? 'Redefinir senha' : 'Definir senha');
   const body = success
-    ? `<h1>Conta criada com sucesso</h1><p>A caixa <strong>${escHtml(email)}</strong> está pronta.</p><p><a class="button" href="/">Abrir o Amigo Mail</a></p>`
+    ? (reset
+      ? `<h1>Senha redefinida com sucesso</h1><p>A caixa <strong>${escHtml(email)}</strong> está pronta com a nova senha. As mensagens foram mantidas.</p><p><a class="button" href="/">Abrir o Amigo Mail</a></p>`
+      : `<h1>Conta criada com sucesso</h1><p>A caixa <strong>${escHtml(email)}</strong> está pronta.</p><p><a class="button" href="/">Abrir o Amigo Mail</a></p>`)
     : gone
-      ? `<h1>Este link não está mais ativo</h1><p>Ele era temporário e de uso único. Peça um novo link se ainda precisar criar a conta.</p>`
-      : `<h1>Definir senha</h1>
+      ? `<h1>Este link não está mais ativo</h1><p>Ele era temporário e de uso único. Peça um novo link se ainda precisar.</p>`
+      : `<h1>${reset ? 'Redefinir senha' : 'Definir senha'}</h1>
          <p>Conta: <strong>${escHtml(email)}</strong>${name ? `<br>Nome de exibição: <strong>${escHtml(name)}</strong>` : ''}</p>
          ${error ? `<p class="error" role="alert">${escHtml(error)}</p>` : ''}
          <form method="post" autocomplete="off">
@@ -815,7 +822,7 @@ function setupPage({ email = '', name = '', error = '', success = false, gone = 
              <input type="password" name="confirm" required minlength="10" maxlength="200" autocomplete="new-password">
            </label>
            <p class="hint">Use pelo menos 10 caracteres, combinando letras maiúsculas e minúsculas, números ou símbolos. Não comece nem termine com espaço.</p>
-           <button type="submit">Criar conta</button>
+           <button type="submit">${reset ? 'Redefinir senha' : 'Criar conta'}</button>
          </form>`;
   return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -827,7 +834,7 @@ function setupPage({ email = '', name = '', error = '', success = false, gone = 
 
 function setupCsrfToken(setup) {
   return crypto.createHmac('sha256', SESSION_KEY)
-    .update(`password-setup:${setup.tokenHash}:${cleanEmail(setup.email)}:${setup.expiresAt}`)
+    .update(`password-setup:${setupMode(setup)}:${setup.tokenHash}:${cleanEmail(setup.email)}:${setup.expiresAt}`)
     .digest('base64url');
 }
 function validSetupCsrf(setup, value) {
@@ -910,8 +917,9 @@ async function handlePasswordSetup(req, res, token) {
   }
   const email = cleanEmail(setup.email);
   const name = String(setup.name || '').slice(0, 100);
+  const mode = setupMode(setup);
   const csrf = setupCsrfToken(setup);
-  const page = (status, options = {}) => sendSetupPage(res, status, { email, name, csrf, ...options });
+  const page = (status, options = {}) => sendSetupPage(res, status, { email, name, csrf, mode, ...options });
   if (req.method === 'GET') return page(200);
   if (req.method !== 'POST') return page(405, { error: 'Método não permitido.' });
 
@@ -929,6 +937,9 @@ async function handlePasswordSetup(req, res, token) {
     attempts.push(Date.now()); passwordSetupAttempts.set(ip, attempts);
     return page(403, { error: 'Formulário expirado. Abra o link novamente.' });
   }
+  if (passwordSetupInProgress) {
+    return page(409, { error: 'Já estamos processando o envio anterior. Aguarde alguns segundos e não envie de novo.' });
+  }
   const password = String(form.get('password') || '');
   const confirm = String(form.get('confirm') || '');
   const fail = error => {
@@ -939,25 +950,41 @@ async function handlePasswordSetup(req, res, token) {
   if (password !== confirm) return fail('As senhas não conferem.');
   if (!passwordStrong(password)) return fail('A senha precisa ter pelo menos 10 caracteres e combinar três tipos: maiúsculas, minúsculas, números ou símbolos.');
 
-  const list = await dockerExec(['exec', 'amigo-mail', 'setup', 'email', 'list']);
-  if (parseAccounts(list).some(a => cleanEmail(a.email) === email)) {
-    removePasswordSetup();
-    return page(409, { error: 'Esta conta já existe. A senha não foi alterada.' });
-  }
-  // Senha vai por stdin ao container; não entra em argv do processo do webmail.
-  await dockerExec(['exec', '-i', 'amigo-mail', 'sh', '-c',
-    'IFS= read -r PW; exec setup email add "$1" "$PW"', 'sh', email], password + '\n');
-  const user = loadUser(email);
-  user.email = email;
-  user.settings = normalizeSettings({ ...user.settings, name });
-  saveUser(email, user);
+  passwordSetupInProgress = true;
   try {
-    await proveNewMailbox(email, password, name);
+    const list = await dockerExec(['exec', 'amigo-mail', 'setup', 'email', 'list']);
+    const exists = parseAccounts(list).some(a => cleanEmail(a.email) === email);
+    if (mode === 'create' && exists) {
+      removePasswordSetup();
+      return page(409, { error: 'Esta conta já existe. A senha não foi alterada.' });
+    }
+    if (mode === 'reset' && !exists) {
+      removePasswordSetup();
+      return page(409, { error: 'Esta conta não existe. A senha não foi alterada.' });
+    }
+    // Senha vai por stdin ao container; não entra em argv do processo do webmail.
+    // reset usa "email update": troca só a senha, sem apagar a caixa nem as mensagens.
+    await dockerExec(['exec', '-i', 'amigo-mail', 'sh', '-c',
+      `IFS= read -r PW; exec setup email ${mode === 'reset' ? 'update' : 'add'} "$1" "$PW"`, 'sh', email], password + '\n');
+    const user = loadUser(email);
+    user.email = email;
+    user.settings = normalizeSettings({ ...user.settings, ...(name ? { name } : {}) });
+    saveUser(email, user);
+    try {
+      if (mode === 'reset') {
+        // Prova de login IMAP com a nova senha, sem enviar mensagem nova.
+        await withImap({ email, password }, async () => true);
+      } else {
+        await proveNewMailbox(email, password, name);
+      }
+    } finally {
+      removePasswordSetup();
+      passwordSetupAttempts.delete(ip);
+    }
+    return page(200, { success: true });
   } finally {
-    removePasswordSetup();
-    passwordSetupAttempts.delete(ip);
+    passwordSetupInProgress = false;
   }
-  return page(200, { success: true });
 }
 
 function parseAccounts(output) {
@@ -1174,4 +1201,4 @@ module.exports = { buildSieve, normalizeSettings, parseAccounts, validEmail,
   encryptSecret, decryptSecret, normalizeExternalInput, sanitizeExternalAccount,
   externalFolderName, syncMailbox, sortFolders, normalizeSortOrder, sortMessagesByDate,
   formatImapError, isAuthError, importRetryDelayMs, accountRetryDelayMs, passwordStrong, setupTokenHash,
-  setupCsrfToken, validSetupCsrf, setupOriginAllowed };
+  setupCsrfToken, validSetupCsrf, setupOriginAllowed, setupMode, setupPage };
