@@ -147,9 +147,10 @@ modal(`<div class="sheethead"><b>Configurações</b><button onclick="closeModal(
 loadExternal();
 if(focusExternal)setTimeout(()=>{const s=document.querySelector('#externalSection');if(s)s.scrollIntoView({behavior:'smooth'})},60)}
 function externalRow(a){const last=a.lastSyncAt?new Date(a.lastSyncAt).toLocaleString('pt-BR'):'ainda não sincronizou';
-const r=a.lastResult;const detail=r?` · última rodada: ${r.imported} novas${r.pendingImport?`, ${r.pendingImport} aguardando`:''}${r.deletedInExternal?`, ${r.deletedInExternal} apagadas no Gmail`:''}${r.deletedInLocal?`, ${r.deletedInLocal} apagadas aqui`:''}`:'';
+const r=a.lastResult;const detail=r?` · última rodada: ${r.imported} novas${r.pendingImport?`, ${r.pendingImport} aguardando`:''}${r.importFailed?`, ${r.importFailed} com falha (nova tentativa automática, mantidas no Gmail)`:''}${r.deferredImport?`, ${r.deferredImport} aguardando nova tentativa`:''}${r.deletedInExternal?`, ${r.deletedInExternal} apagadas no Gmail`:''}${r.deletedInLocal?`, ${r.deletedInLocal} apagadas aqui`:''}`:'';
+const retry=a.nextRetryAt&&new Date(a.nextRetryAt)>new Date()?`<br><span class="small">Pausada por erro; próxima tentativa automática em ${new Date(a.nextRetryAt).toLocaleString('pt-BR')} (ou use Sincronizar agora).</span>`:'';
 return `<div class="account"><span><b>${esc(a.email)}</b><br><span class="small">Pasta: ${esc(a.folder)} · ${a.syncedCount} sincronizadas · ${esc(last)}${detail}</span>
-${a.lastError?`<br><span class="small" style="color:#b3261e">${esc(a.lastError)}</span>`:''}</span>
+${a.lastError?`<br><span class="small" style="color:#b3261e">${esc(a.lastError)}</span>`:''}${retry}</span>
 <span class="small">${a.enabled?'Ativa':'Pausada'}</span>
 <button class="tool" onclick="syncExternal('${esc(a.id)}')">Sincronizar agora</button>
 <button class="tool" onclick="toggleExternal('${esc(a.id)}',${a.enabled?'false':'true'})">${a.enabled?'Pausar':'Ativar'}</button>
@@ -165,7 +166,7 @@ await loadExternal();setTimeout(async()=>{await loadExternal();loadFolders()},80
 catch(e){toast(e.message)}finally{btn.disabled=false;btn.textContent='Adicionar conta e sincronizar'}}
 async function syncExternal(id){toast('Sincronizando…');
 try{const d=await api('/api/external/sync',{method:'POST',body:JSON.stringify({id})});
-const r=(d.results[0]||{}).result||{};toast(`Sincronizado: ${r.imported||0} novas, ${r.deletedInExternal||0} apagadas no Gmail, ${r.deletedInLocal||0} apagadas aqui`);
+const r=(d.results[0]||{}).result||{};toast(`Sincronizado: ${r.imported||0} novas${r.importFailed?`, ${r.importFailed} com falha (mantidas no Gmail, nova tentativa automática)`:''}, ${r.deletedInExternal||0} apagadas no Gmail, ${r.deletedInLocal||0} apagadas aqui`);
 await loadExternal();loadFolders();loadMessages()}catch(e){toast(e.message);loadExternal()}}
 async function toggleExternal(id,enabled){try{await api('/api/external',{method:'PUT',body:JSON.stringify({id,enabled})});loadExternal()}catch(e){toast(e.message)}}
 async function removeExternal(id,email){if(!confirm('Desconectar '+email+'? A sincronização para e as mensagens já baixadas continuam na pasta dela.'))return;

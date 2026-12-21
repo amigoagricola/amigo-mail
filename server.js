@@ -24,6 +24,11 @@ const loginAttempts = new Map();
 const EXTERNAL_SYNC_MINUTES = Math.max(1, Number(process.env.EXTERNAL_SYNC_MINUTES || 5));
 const ALLOW_CUSTOM_EXTERNAL_IMAP = process.env.ALLOW_CUSTOM_EXTERNAL_IMAP === '1';
 const EXTERNAL_MAX_IMPORT_PER_SYNC = Math.max(10, Number(process.env.EXTERNAL_MAX_IMPORT_PER_SYNC || 200));
+// Teto de tamanho por mensagem importada (Gmail recebe ate ~50 MB; o servidor
+// local precisa aceitar o mesmo: quota_mail_size/message_size_limit = 50M).
+const EXTERNAL_MAX_MESSAGE_BYTES = Math.max(1024 * 1024,
+  Number(process.env.EXTERNAL_MAX_MESSAGE_BYTES || 50 * 1024 * 1024));
+const EXTERNAL_AUTH_BACKOFF_MS = 6 * 60 * 60 * 1000; // senha de app recusada: 6h
 
 function json(res, status, data) {
   const body = JSON.stringify(data);
@@ -371,7 +376,43 @@ function sanitizeExternalAccount(a) {
     createdAt: a.createdAt || null, lastSyncAt: a.lastSyncAt || null,
     lastError: a.lastError || '', lastResult: a.lastResult || null,
     syncedCount: a.map ? Object.keys(a.map).length : 0,
+    failedCount: a.failedImports ? Object.keys(a.failedImports).length : 0,
+    consecutiveFailures: a.consecutiveFailures || 0,
+    nextRetryAt: a.nextRetryAt || null,
   };
+}
+
+// Erro IMAP com detalhe util (responseText/code), sem vazar senha. Antes so
+// e.message ("Command failed") era guardado e a causa real se perdia.
+function formatImapError(e, secrets = []) {
+  let msg = String((e && e.message) || e || 'erro desconhecido');
+  const detail = e && (e.responseText || e.code);
+  if (detail && !msg.includes(String(detail))) msg += ' (' + detail + ')';
+  if (e && e.authenticationFailed) msg += ' [autenticação recusada]';
+  for (const secret of secrets) if (secret) msg = msg.split(secret).join('***');
+  return msg.slice(0, 300);
+}
+function isAuthError(e) {
+  return !!(e && (e.authenticationFailed ||
+    /invalid credentials|authentication failed|AUTHENTICATIONFAILED/i
+      .test(String(e.responseText || e.message || ''))));
+}
+function isConnectionError(e) {
+  return !!(e && (['ECONNRESET', 'ETIMEDOUT', 'ECONNREFUSED', 'EPIPE', 'ENOTFOUND']
+    .includes(e.code) ||
+    /connection not available|socket timeout|connection closed/i
+      .test(String(e.message || ''))));
+}
+// Falha de uma mensagem: nova tentativa em 1h, depois 6h, depois a cada 24h.
+function importRetryDelayMs(attempts) {
+  if (attempts <= 1) return 60 * 60 * 1000;
+  if (attempts === 2) return 6 * 60 * 60 * 1000;
+  return 24 * 60 * 60 * 1000;
+}
+// Falha da conta inteira (rede/servidor): 15min, 30min, 1h... teto 6h.
+function accountRetryDelayMs(consecutiveFailures) {
+  return Math.min(EXTERNAL_AUTH_BACKOFF_MS,
+    15 * 60 * 1000 * Math.pow(2, Math.max(0, consecutiveFailures - 1)));
 }
 
 // Adaptador IMAP mínimo usado pela sincronização (testável com fakes).
@@ -403,9 +444,10 @@ class ImapAdapter {
       const messages = [];
       if (exists > 0) {
         for await (const msg of this.client.fetch('1:*',
-          { uid: true, envelope: true, flags: true, internalDate: true })) {
+          { uid: true, envelope: true, flags: true, internalDate: true, size: true })) {
           messages.push({
             uid: msg.uid,
+            size: msg.size || null,
             messageId: (msg.envelope && msg.envelope.messageId) || null,
             seen: msg.flags ? msg.flags.has('\\Seen') : false,
             internalDate: msg.internalDate || (msg.envelope && msg.envelope.date) || null,
@@ -480,7 +522,8 @@ class ImapAdapter {
 // - Apagada/arquivada no Amigo Mail propaga para o Gmail (lixeira/arquivo).
 // - Apagada/arquivada no Gmail propaga para o Amigo Mail (lixeira/arquivo).
 // - Lido/não lido sincroniza nos dois sentidos.
-async function syncMailbox({ ext, local, account, maxImport = EXTERNAL_MAX_IMPORT_PER_SYNC }) {
+async function syncMailbox({ ext, local, account, maxImport = EXTERNAL_MAX_IMPORT_PER_SYNC,
+  maxMessageBytes = EXTERNAL_MAX_MESSAGE_BYTES, now = Date.now() }) {
   const folder = account.folder;
   await local.ensureFolder(folder);
   const extList = await ext.listFolder('INBOX');
@@ -492,7 +535,9 @@ async function syncMailbox({ ext, local, account, maxImport = EXTERNAL_MAX_IMPOR
   if ((account.extUidValidity && account.extUidValidity !== extList.uidValidity) ||
       (account.localUidValidity && localList.uidValidity && account.localUidValidity !== localList.uidValidity)) {
     account.map = {};
+    account.failedImports = {};
   }
+  if (!account.failedImports || typeof account.failedImports !== 'object') account.failedImports = {};
   account.extUidValidity = extList.uidValidity;
   account.localUidValidity = localList.uidValidity;
   const extByUid = new Map(extList.messages.map(m => [m.uid, m]));
@@ -500,8 +545,24 @@ async function syncMailbox({ ext, local, account, maxImport = EXTERNAL_MAX_IMPOR
   const localByMessageId = new Map();
   for (const m of localList.messages) if (m.messageId && !localByMessageId.has(m.messageId)) localByMessageId.set(m.messageId, m);
   const mappedLocalUids = new Set(Object.values(account.map).map(e => e.localUid));
-  const result = { imported: 0, adopted: 0, pendingImport: 0, deletedInExternal: 0,
+  const result = { imported: 0, adopted: 0, pendingImport: 0, importFailed: 0,
+    deferredImport: 0, deletedInExternal: 0,
     deletedInLocal: 0, archivedInExternal: 0, archivedInLocal: 0, seenSynced: 0 };
+  // Mensagem que sumiu do Gmail nao precisa mais de nova tentativa.
+  for (const uidStr of Object.keys(account.failedImports)) {
+    if (!extByUid.has(Number(uidStr))) delete account.failedImports[uidStr];
+  }
+  const recordImportFailure = (m, errorText) => {
+    const prev = account.failedImports[String(m.uid)] || {};
+    const attempts = (prev.attempts || 0) + 1;
+    account.failedImports[String(m.uid)] = {
+      messageId: m.messageId || null, size: m.size || null, attempts,
+      lastError: String(errorText).slice(0, 300),
+      lastAttemptAt: new Date(now).toISOString(),
+      nextRetryAt: new Date(now + importRetryDelayMs(attempts)).toISOString(),
+    };
+    result.importFailed++;
+  };
 
   // Importação (mais recentes primeiro, com teto por rodada).
   const unmapped = extList.messages.filter(m => !account.map[String(m.uid)])
@@ -512,24 +573,48 @@ async function syncMailbox({ ext, local, account, maxImport = EXTERNAL_MAX_IMPOR
     if (existing && !mappedLocalUids.has(existing.uid)) {
       account.map[String(m.uid)] = { localUid: existing.uid, messageId: m.messageId, seen: m.seen };
       mappedLocalUids.add(existing.uid);
+      delete account.failedImports[String(m.uid)];
       result.adopted++;
       continue;
     }
-    if (budget <= 0) { result.pendingImport++; continue; }
-    budget--;
-    const source = await ext.fetchSource('INBOX', m.uid);
-    const localUid = await local.append(folder, source, m.seen ? ['\\Seen'] : [], m.internalDate);
-    let resolvedUid = localUid;
-    if (!resolvedUid && m.messageId) {
-      const after = await local.listFolder(folder);
-      const found = after && after.messages.find(x => x.messageId === m.messageId);
-      resolvedUid = found ? found.uid : null;
+    // Mensagem que falhou antes: respeita o backoff dela e segue para as
+    // outras. Sem isso, uma unica mensagem problematica (ex.: maior que o
+    // limite do servidor local) travava a conta inteira a cada 5 minutos.
+    // Ela NAO entra no map, entao nunca e tratada como apagada no Gmail.
+    const failed = account.failedImports[String(m.uid)];
+    if (failed && failed.nextRetryAt && Date.parse(failed.nextRetryAt) > now) {
+      result.deferredImport++;
+      continue;
     }
-    if (!resolvedUid) throw new Error('Não foi possível confirmar a cópia local da mensagem importada');
-    account.map[String(m.uid)] = { localUid: resolvedUid, messageId: m.messageId, seen: m.seen };
-    mappedLocalUids.add(resolvedUid);
-    localByUid.set(resolvedUid, { uid: resolvedUid, messageId: m.messageId, seen: m.seen });
-    result.imported++;
+    if (budget <= 0) { result.pendingImport++; continue; }
+    if (m.size && m.size > maxMessageBytes) {
+      recordImportFailure(m, 'Mensagem de ' + (m.size / 1048576).toFixed(1) +
+        ' MB acima do limite local de ' + (maxMessageBytes / 1048576).toFixed(0) +
+        ' MB; mantida no Gmail');
+      continue;
+    }
+    budget--;
+    try {
+      const source = await ext.fetchSource('INBOX', m.uid);
+      const localUid = await local.append(folder, source, m.seen ? ['\\Seen'] : [], m.internalDate);
+      let resolvedUid = localUid;
+      if (!resolvedUid && m.messageId) {
+        const after = await local.listFolder(folder);
+        const found = after && after.messages.find(x => x.messageId === m.messageId);
+        resolvedUid = found ? found.uid : null;
+      }
+      if (!resolvedUid) throw new Error('Não foi possível confirmar a cópia local da mensagem importada');
+      account.map[String(m.uid)] = { localUid: resolvedUid, messageId: m.messageId, seen: m.seen };
+      mappedLocalUids.add(resolvedUid);
+      localByUid.set(resolvedUid, { uid: resolvedUid, messageId: m.messageId, seen: m.seen });
+      delete account.failedImports[String(m.uid)];
+      result.imported++;
+    } catch (e) {
+      // Autenticacao/conexao sao problema da conta, nao da mensagem: sobe
+      // para o backoff da conta em vez de marcar centenas de mensagens.
+      if (isAuthError(e) || isConnectionError(e)) throw e;
+      recordImportFailure(m, formatImapError(e));
+    }
   }
 
   // Classificação preguiçosa de lixeira/arquivo dos dois lados.
@@ -586,7 +671,7 @@ async function syncMailbox({ ext, local, account, maxImport = EXTERNAL_MAX_IMPOR
 }
 
 const externalSyncing = new Set();
-async function syncExternalAccount(userEmail, accountId) {
+async function syncExternalAccount(userEmail, accountId, options = {}) {
   const key = userEmail + ':' + accountId;
   if (externalSyncing.has(key)) return { ok: true, alreadySyncing: true };
   externalSyncing.add(key);
@@ -594,6 +679,13 @@ async function syncExternalAccount(userEmail, accountId) {
     const user = loadUser(userEmail);
     const account = user.externalAccounts.find(a => a.id === accountId);
     if (!account) throw Object.assign(new Error('Conta externa não encontrada'), { status: 404 });
+    // Backoff da conta: o worker nao martela o Gmail a cada 5 min quando a
+    // senha de app foi recusada ou o servidor esta fora. "Sincronizar
+    // agora" e reconectar a conta forçam a tentativa (options.force).
+    if (!options.force && account.nextRetryAt && Date.parse(account.nextRetryAt) > Date.now()) {
+      return { ok: true, deferred: true, nextRetryAt: account.nextRetryAt,
+        account: sanitizeExternalAccount(account) };
+    }
     if (!user.localPasswordEnc) {
       throw new Error('Entre novamente no Amigo Mail para liberar a sincronização automática');
     }
@@ -606,13 +698,18 @@ async function syncExternalAccount(userEmail, accountId) {
     const local = new ImapAdapter({ host: IMAP_HOST, port: IMAP_PORT, secure: IMAP_PORT === 993,
       user: userEmail, pass: localPass,
       tls: { rejectUnauthorized: false, servername: process.env.IMAP_TLS_SERVERNAME || 'mail.portalamigo.com.br' } });
-    let result = null, error = '';
+    let result = null, error = '', authError = false;
     try {
       await ext.connect();
       await local.connect();
       result = await syncMailbox({ ext, local, account });
     } catch (e) {
-      error = String(e.message || e).split(extPass).join('***').split(localPass).join('***').slice(0, 300);
+      authError = isAuthError(e);
+      error = formatImapError(e, [extPass, localPass]);
+      if (authError) {
+        error += ' — senha de app recusada; gere outra e recoloque em ' +
+          'Configurações → Contas externas (Gmail)';
+      }
     } finally {
       await ext.close().catch(() => {});
       await local.close().catch(() => {});
@@ -622,11 +719,21 @@ async function syncExternalAccount(userEmail, accountId) {
     const freshAccount = fresh.externalAccounts.find(a => a.id === accountId);
     if (freshAccount) {
       freshAccount.map = account.map;
+      freshAccount.failedImports = account.failedImports || {};
       freshAccount.extUidValidity = account.extUidValidity;
       freshAccount.localUidValidity = account.localUidValidity;
       freshAccount.lastSyncAt = new Date().toISOString();
       freshAccount.lastError = error;
       if (result) freshAccount.lastResult = result;
+      if (error) {
+        freshAccount.consecutiveFailures = (freshAccount.consecutiveFailures || 0) + 1;
+        const delay = authError ? EXTERNAL_AUTH_BACKOFF_MS
+          : accountRetryDelayMs(freshAccount.consecutiveFailures);
+        freshAccount.nextRetryAt = new Date(Date.now() + delay).toISOString();
+      } else {
+        freshAccount.consecutiveFailures = 0;
+        freshAccount.nextRetryAt = null;
+      }
       saveUser(userEmail, fresh);
     }
     if (error) throw Object.assign(new Error('Falha ao sincronizar ' + account.email + ': ' + error), { status: 502 });
@@ -807,7 +914,7 @@ async function handle(req, res) {
       try { tested = await testExternalConnection(input); }
       catch (e) {
         return json(res, 400, { error: 'Não consegui entrar nessa conta do Gmail. Confira o e-mail, a senha de app e se o IMAP está ativado no Gmail. (' +
-          String(e.message || e).split(input.password).join('***').slice(0, 200) + ')' });
+          formatImapError(e, [input.password]).slice(0, 200) + ')' });
       }
       const user = loadUser(sess.email);
       user.email = sess.email;
@@ -816,6 +923,8 @@ async function handle(req, res) {
       if (account) {
         account.host = input.host; account.port = input.port; account.secure = input.secure;
         account.passwordEnc = encryptSecret(input.password); account.enabled = true; account.lastError = '';
+        account.consecutiveFailures = 0; account.nextRetryAt = null;
+        for (const f of Object.values(account.failedImports || {})) f.nextRetryAt = null;
       } else {
         account = { id: crypto.randomUUID(), email: input.email, host: input.host, port: input.port,
           secure: input.secure, passwordEnc: encryptSecret(input.password),
@@ -824,7 +933,7 @@ async function handle(req, res) {
         user.externalAccounts.push(account);
       }
       saveUser(sess.email, user);
-      syncExternalAccount(sess.email, account.id)
+      syncExternalAccount(sess.email, account.id, { force: true })
         .catch(e => console.error('external sync inicial', sess.email, account.email, e.message));
       return json(res, 200, { ok: true, account: sanitizeExternalAccount(account), inboxMessages: tested.messages, syncing: true });
     }
@@ -834,7 +943,7 @@ async function handle(req, res) {
       const ids = body.id ? [String(body.id)] : user.externalAccounts.filter(a => a.enabled !== false).map(a => a.id);
       if (!ids.length) return json(res, 400, { error: 'Nenhuma conta externa conectada' });
       const results = [];
-      for (const id of ids) results.push(await syncExternalAccount(sess.email, id));
+      for (const id of ids) results.push(await syncExternalAccount(sess.email, id, { force: true }));
       return json(res, 200, { ok: true, results,
         accounts: loadUser(sess.email).externalAccounts.map(sanitizeExternalAccount) });
     }
@@ -843,7 +952,10 @@ async function handle(req, res) {
       const user = loadUser(sess.email);
       const account = user.externalAccounts.find(a => a.id === body.id);
       if (!account) return json(res, 404, { error: 'Conta externa não encontrada' });
-      if (body.enabled !== undefined) account.enabled = !!body.enabled;
+      if (body.enabled !== undefined) {
+        account.enabled = !!body.enabled;
+        if (account.enabled) account.nextRetryAt = null; // reativar tenta ja
+      }
       saveUser(sess.email, user);
       return json(res, 200, { ok: true, account: sanitizeExternalAccount(account) });
     }
@@ -870,4 +982,5 @@ if (require.main === module) {
 }
 module.exports = { buildSieve, normalizeSettings, parseAccounts, validEmail,
   encryptSecret, decryptSecret, normalizeExternalInput, sanitizeExternalAccount,
-  externalFolderName, syncMailbox, sortFolders, normalizeSortOrder, sortMessagesByDate };
+  externalFolderName, syncMailbox, sortFolders, normalizeSortOrder, sortMessagesByDate,
+  formatImapError, isAuthError, importRetryDelayMs, accountRetryDelayMs };

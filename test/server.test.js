@@ -238,3 +238,81 @@ test('botao de ordenar por data no topo da lista', () => {
   assert.match(html, /&sort=\$\{sortOrder\}/);
   assert.match(html, /amigo-mail-sort/);
 });
+
+
+const { formatImapError, isAuthError, importRetryDelayMs, accountRetryDelayMs } = require('../server');
+
+test('erro IMAP guarda responseText e nao vaza senha', () => {
+  const e = Object.assign(new Error('Command failed'),
+    { responseText: 'Mail size is larger than the maximum size allowed by server configuration' });
+  assert.match(formatImapError(e), /Mail size is larger/);
+  const auth = Object.assign(new Error('Command failed'),
+    { responseText: '[AUTHENTICATIONFAILED] Invalid credentials (Failure)', authenticationFailed: true });
+  assert.equal(isAuthError(auth), true);
+  assert.doesNotMatch(formatImapError(new Error('falhou abcdefghijklmnop'), ['abcdefghijklmnop']),
+    /abcdefghijklmnop/);
+  assert.equal(importRetryDelayMs(1), 3600000);
+  assert.equal(importRetryDelayMs(3), 86400000);
+  assert.equal(accountRetryDelayMs(1), 900000);
+  assert.equal(accountRetryDelayMs(99), 21600000);
+});
+
+test('mensagem que falha ao importar nao trava a conta nem apaga no Gmail', async () => {
+  const ext = fakeBox({ INBOX: [
+    { uid: 1, messageId: '<ok1@gmail>', seen: false },
+    { uid: 2, messageId: '<grande@gmail>', seen: false },
+    { uid: 3, messageId: '<ok3@gmail>', seen: false },
+  ], Trash: [], AllMail: [] });
+  const local = fakeBox({ Trash: [], Archive: [] });
+  const appendOriginal = local.append.bind(local);
+  let quebrar = true;
+  local.append = async (f, source, flags) => {
+    if (quebrar && source.toString().includes('<grande@gmail>')) {
+      throw Object.assign(new Error('Command failed'),
+        { responseText: 'Mail size is larger than the maximum size allowed by server configuration' });
+    }
+    return appendOriginal(f, source, flags);
+  };
+  const account = { email: 'a@gmail.com', folder: 'Gmail a-gmail-com', map: {} };
+  const t0 = Date.parse('2026-12-21T10:00:00Z');
+
+  let r = await syncMailbox({ ext, local, account, now: t0 });
+  assert.equal(r.imported, 2);
+  assert.equal(r.importFailed, 1);
+  assert.match(account.failedImports['2'].lastError, /Mail size is larger/);
+  assert.equal(account.map['2'], undefined); // fora do map: nunca vira "apagada"
+  assert.equal(ext.state.INBOX.length, 3); // continua no Gmail
+  assert.equal(ext.state.Trash.length, 0);
+
+  // Rodada seguinte dentro do backoff: nao tenta de novo nem trava.
+  r = await syncMailbox({ ext, local, account, now: t0 + 5 * 60 * 1000 });
+  assert.equal(r.imported, 0);
+  assert.equal(r.importFailed, 0);
+  assert.equal(r.deferredImport, 1);
+  assert.equal(ext.state.INBOX.length, 3);
+
+  // Depois do backoff, com o servidor local corrigido, importa.
+  quebrar = false;
+  r = await syncMailbox({ ext, local, account, now: t0 + 2 * 60 * 60 * 1000 });
+  assert.equal(r.imported, 1);
+  assert.equal(account.failedImports['2'], undefined);
+  assert.equal(local.state['Gmail a-gmail-com'].length, 3);
+});
+
+test('mensagem acima do limite local e adiada sem baixar e mantida no Gmail', async () => {
+  const ext = fakeBox({ INBOX: [
+    { uid: 9, messageId: '<enorme@gmail>', seen: false, size: 60 * 1024 * 1024 },
+    { uid: 10, messageId: '<normal@gmail>', seen: false, size: 1024 },
+  ], Trash: [], AllMail: [] });
+  let baixouEnorme = false;
+  const fetchOriginal = ext.fetchSource.bind(ext);
+  ext.fetchSource = async (f, uid) => { if (uid === 9) baixouEnorme = true; return fetchOriginal(f, uid); };
+  const local = fakeBox({ Trash: [], Archive: [] });
+  const account = { email: 'a@gmail.com', folder: 'Gmail a-gmail-com', map: {} };
+  const r = await syncMailbox({ ext, local, account });
+  assert.equal(r.imported, 1);
+  assert.equal(r.importFailed, 1);
+  assert.equal(baixouEnorme, false);
+  assert.match(account.failedImports['9'].lastError, /acima do limite local/);
+  assert.equal(ext.state.INBOX.length, 2);
+});
