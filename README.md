@@ -47,3 +47,7 @@ Backup de `/opt/amigo-mail-ui`, rsync do Capitão (sem `.git`/`data`), drop-in s
 ## Olhinho mostrar/ocultar senha — 21/12/2026
 
 A pedido de Douglas, o login do Amigo Mail (`public/index.html`) ganhou botão olhinho acessível (aria-label Mostrar/Ocultar senha, `aria-pressed`, `type=button`) que alterna password/text sem enviar o formulário. Testes 21/21. Deploy LocaCloud (backup + rsync + restart amigo-mail-ui).
+
+## Pré-deploy e deploy seguro — 21/12/2026
+- Único comando antes de qualquer deploy: `scripts/predeploy.sh` (trava flock, aborta em árvore git suja/erro; `--simulate-failure` prova o aborto). Checa sintaxe, marcador do frontend e `npm test` (21/21 em 21/12). Sem migrações (estado JSON no DATA_DIR de produção).
+- Deploy/rollback no topo de `scripts/predeploy.sh`. Prova 21/12: pré-deploy OK, simulação exit 1, webmail 200+marcador. Sem deploy nesta rodada.
