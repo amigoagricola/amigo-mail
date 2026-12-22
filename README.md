@@ -51,3 +51,8 @@ A pedido de Douglas, o login do Amigo Mail (`public/index.html`) ganhou botão o
 ## Pré-deploy e deploy seguro — 21/12/2026
 - Único comando antes de qualquer deploy: `scripts/predeploy.sh` (trava flock, aborta em árvore git suja/erro; `--simulate-failure` prova o aborto). Checa sintaxe, marcador do frontend e `npm test` (21/21 em 21/12). Sem migrações (estado JSON no DATA_DIR de produção).
 - Deploy/rollback no topo de `scripts/predeploy.sh`. Prova 21/12: pré-deploy OK, simulação exit 1, webmail 200+marcador. Sem deploy nesta rodada.
+
+## Caixa capitao@portalamigo.com.br — 22/12/2026
+- A pedido de Douglas, criada a caixa independente `capitao@portalamigo.com.br` (nome de exibição Capitã) no docker-mailserver da LocaCloud, sem alias para douglasmarques@ e sem alterar as demais caixas.
+- Senha forte gerada no servidor Capitão e guardada só no cofre (`~/.config/tropa-cofre/segredos/capitao-mail-senha.envelope.json`, envelope AES-256-GCM/RSA-OAEP igual ao padrão Zernio; leitor `ler-capitao-mail-senha.mjs`). Valor nunca em chat/log/Git.
+- Prova 22/12/2026: login IMAP (993) e webmail `/api/login` 200; envio autenticado SMTP 587 para douglasmarques@portalamigo.com.br entregue (Postfix status=sent, assunto "[Teste Amigo Mail] Caixa da Capita criada"); recebimento provado com mensagem de teste na INBOX via IMAP. Primeira tentativa IMAP logo após criar deu unknown user (propagação do userdb); segundos depois OK.
